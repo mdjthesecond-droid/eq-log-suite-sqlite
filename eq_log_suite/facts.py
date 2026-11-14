@@ -27,7 +27,11 @@ attributes everything to a zone in the first place:
                 player names get rows too -- never `listed`, so no page shows
                 them. /zoneinfo's level range counts only mobs fought
                 somewhere, so a zone's level-70 quest-givers don't stretch it.
-* cons, level_min/max, rare
+* cons, level_min/max, rare, named, raid_class
+                the line after the con says the mob's class: "This creature
+                would take an army to defeat!" -> named (a raid named);
+                "...considerable effort to defeat!" -> raid_class (raid
+                trash, a step up from regular mobs); regular mobs get no line
 * loot          item, number of drops, total quantity
 * ground spawns item picked up off the ground, per zone (ground_spawn_facts)
 * vendor catalog item x quantity x price you bought from a vendor
@@ -53,8 +57,8 @@ And per character, history -- what the Database view's history pages show:
                 its task name here: the task updated in the same second.
                 Combat lines (and raw lines) aren't stored at all: they live
                 in the log file, and the Live view re-reads them from there.
-* HP            only for rare mobs: one is only ever up at a time, so the
-                damage it took until it died is its HP. Ordinary names can't
+* HP            only for rare and named mobs: one is only ever up at a time,
+                so the damage it took until it died is its HP. Ordinary names can't
                 be pinned to one mob (three "a ghoul"s at once), so no HP for
                 them. Reads low if others' damage is missing from the log.
 * first/last seen
@@ -121,12 +125,14 @@ class FactExtractor:
         self.last_cast = None       # your last spell cast's ts, and your last Gate/Origin's
         self.last_task_update = None  # (ts, task) -- an EQL task reward doesn't name its task
         self.last_gate = None
-        self.fight: dict = {}       # npc -> [damage taken so far, last hit ts], for rare HP
+        self.fight: dict = {}       # npc -> [damage taken so far, last hit ts], for rare/named HP
+        self.last_con = None        # (ts, mob key) -- an army line doesn't name its mob
         self.engaged: dict = {}     # npc -> last time you and it traded hits
         self.uncounted: dict = {}   # npc -> (mob key, death ts) of its last death not yet counted as yours
         self.group = None           # set of member names (lowercase) while you're in a group, else None
         with conn.cursor() as cur:
-            cur.execute("SELECT DISTINCT npc FROM mob_facts WHERE game_id=%s AND rare=1", (game_id,))
+            # HP is tracked for these names (rare or named, see the docstring)
+            cur.execute("SELECT DISTINCT npc FROM mob_facts WHERE game_id=%s AND (rare=1 OR named=1)", (game_id,))
             self.rares = {r["npc"].lower() for r in cur.fetchall()}
 
     # -- zone ---------------------------------------------------------------
@@ -237,7 +243,7 @@ class FactExtractor:
             m = self.mobs[key] = {"deaths": 0, "kills_by_you": 0, "kills_engaged": 0, "cons": 0,
                                   "dialogue_lines": 0, "vendor_events": 0, "listed": 0, "fought": 0,
                                   "level_min": None, "level_max": None,
-                                  "rare": 0, "hp": [], "first": ts, "last": ts}
+                                  "rare": 0, "named": 0, "raid_class": 0, "hp": [], "first": ts, "last": ts}
         m["first"] = min(m["first"], ts)
         m["last"] = max(m["last"], ts)
         return m
@@ -311,6 +317,21 @@ class FactExtractor:
             if extra.get("rare"):
                 m["rare"] = 1
                 self.rares.add(ev.source_name.lower())
+            self.last_con = (ts, (ev.source_name,) + self.zone)
+            return
+
+        if et in ("con_army", "con_effort"):
+            # The mob's class -- about the mob conned in the same second,
+            # just before it (see h_con_class in eq_legends.py). Only nameds
+            # get HP: several raid trash mobs of one name can be up at once.
+            if self.last_con and self.last_con[0] == ts:
+                key = self.last_con[1]
+                m = self._mob(key[0], ts, key=key)
+                if et == "con_army":
+                    m["named"] = 1
+                    self.rares.add(key[0].lower())
+                else:
+                    m["raid_class"] = 1
             return
 
         if et == "death" and ev.target_type != "you" and ev.target_name and not _is_dummy(ev.target_name):
@@ -428,8 +449,8 @@ class FactExtractor:
                 cur.execute(
                     "INSERT INTO mob_facts (game_id, npc, base_zone, tier, solo, deaths, kills_by_you, kills_engaged, "
                     "cons, dialogue_lines, vendor_events, listed, fought, "
-                    "level_min, level_max, rare, hp_samples, hp_min, hp_max, first_seen, last_seen) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                    "level_min, level_max, rare, named, raid_class, hp_samples, hp_min, hp_max, first_seen, last_seen) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                     "ON CONFLICT (game_id, npc, base_zone, tier, solo) DO UPDATE SET "
                     "deaths = deaths + excluded.deaths, kills_by_you = kills_by_you + excluded.kills_by_you, "
                     "kills_engaged = kills_engaged + excluded.kills_engaged, "
@@ -438,13 +459,14 @@ class FactExtractor:
                     "fought = MAX(fought, excluded.fought), "
                     "level_min = COALESCE(MIN(level_min, excluded.level_min), level_min, excluded.level_min), "
                     "level_max = COALESCE(MAX(level_max, excluded.level_max), level_max, excluded.level_max), "
-                    "rare = MAX(rare, excluded.rare), hp_samples = hp_samples + excluded.hp_samples, "
+                    "rare = MAX(rare, excluded.rare), named = MAX(named, excluded.named), "
+                    "raid_class = MAX(raid_class, excluded.raid_class), hp_samples = hp_samples + excluded.hp_samples, "
                     "hp_min = COALESCE(MIN(hp_min, excluded.hp_min), hp_min, excluded.hp_min), "
                     "hp_max = COALESCE(MAX(hp_max, excluded.hp_max), hp_max, excluded.hp_max), "
                     "first_seen = MIN(first_seen, excluded.first_seen), last_seen = MAX(last_seen, excluded.last_seen)",
                     (self.game_id, npc, base, tier, solo, m["deaths"], m["kills_by_you"], m["kills_engaged"], m["cons"],
                      m["dialogue_lines"], m["vendor_events"], m["listed"], m["fought"],
-                     m["level_min"], m["level_max"], m["rare"], len(hp), min(hp) if hp else None,
+                     m["level_min"], m["level_max"], m["rare"], m["named"], m["raid_class"], len(hp), min(hp) if hp else None,
                      max(hp) if hp else None, m["first"], m["last"]),
                 )
             for (npc, base, tier, solo, item), (drops, qty) in self.loot.items():

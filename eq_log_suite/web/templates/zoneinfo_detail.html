@@ -106,13 +106,13 @@ text.</p>
 {% if npcs %}
 <div class="scroll-frame">
 <table class="sortable">
-  <thead><tr><th>npc</th><th>level</th><th>rare</th><th>kills</th><th>dialogue lines</th></tr></thead>
+  <thead><tr><th>npc</th><th>level</th><th>rare / class</th><th>kills</th><th>dialogue lines</th></tr></thead>
   <tbody>
     {% for n in npcs %}
     <tr>
       <td><a href="/npcs/{{ game }}/detail?npc={{ n.npc|urlencode }}">{{ n.npc }}</a></td>
       <td>{{ n.level or '' }}</td>
-      <td>{{ '★' if n.rare else '' }}</td>
+      <td>{{ '★' if n.rare else '' }}{{ ' raid named' if n.named else (' raid trash' if n.raid_class else '') }}</td>
       <td>{{ n.kills }}</td>
       <td>{{ n.dialogue_lines }}</td>
     </tr>

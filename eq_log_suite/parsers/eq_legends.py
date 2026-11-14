@@ -719,6 +719,29 @@ def h_con(m):
     )
 
 
+def h_con_class(m):
+    # The mob's class, its own line right after its /con, same second. It
+    # doesn't name the mob; facts.py attaches it to the con just before it.
+    # Three tiers (per the user, 2026-11-14):
+    #   regular mobs:      no line at all
+    #   raid trash:        "This creature would take considerable effort to
+    #                      defeat!" -- a step up from regular, not named
+    #                      (confirmed real: Plane of Hate/Fear trash)
+    #   raid nameds:       "This creature would take an army to defeat!"
+    #                      (confirmed real: Master Yael, 2026-11-13;
+    #                      Coercer T`vala, Plane of Hate, 2026-11-14)
+    # Both lines first show up in the current log on 2026-11-13, after a
+    # game update -- older logs had them too, maybe with other rules, so
+    # judge only from logs since then.
+    return ParsedEvent(
+        ts=None, raw_line=None,
+        event_type="con_army" if m.group("cls") == "an army" else "con_effort",
+        source_name=None, source_type=None,
+        target_name="You", target_type="you",
+        verb=None, amount=None, outcome=None,
+    )
+
+
 def h_vendor_buy(m):
     # "You purchased 10 Oak Shaft from a clockwork miner for  11 platinum 3
     # gold 1 silver." -- the real sold-item catalog (name/qty/price) for a
@@ -1011,6 +1034,9 @@ class EQLegendsParser(GameParser):
             r"^(?P<mob>.+?)(?P<rare> - a rare creature -)? (?P<reaction>" + _CON_REACTION_ALT + r") -- "
             r".+?[.?!] \(Lvl: (?P<level>\d+)\)$"
         ), h_con),
+
+        # Follows a raid mob's /con line (trash or named) -- see h_con_class.
+        (re.compile(r"^This creature would take (?P<cls>an army|considerable effort) to defeat!$"), h_con_class),
 
         (re.compile(r"^You have entered (?P<zone>.+?)\.$"), h_zone_change),
 

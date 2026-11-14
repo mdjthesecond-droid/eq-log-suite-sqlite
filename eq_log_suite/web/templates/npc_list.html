@@ -21,7 +21,7 @@ from the NPC's own page.</p>
 <div class="scroll-frame">
 <table class="sortable">
   <thead>
-    <tr><th>npc</th><th>type</th><th>zone</th><th>level range</th><th>rare</th><th>kills</th><th>dialogue lines</th><th>note</th></tr>
+    <tr><th>npc</th><th>type</th><th>zone</th><th>level range</th><th>rare / class</th><th>kills</th><th>dialogue lines</th><th>note</th></tr>
   </thead>
   <tbody>
     {% for r in rows %}
@@ -30,7 +30,7 @@ from the NPC's own page.</p>
       <td>{{ r.npc_type }}</td>
       <td>{{ r.zones or '' }}</td>
       <td>{% if r.level_min is not none %}{{ r.level_min }}-{{ r.level_max }}{% endif %}</td>
-      <td>{{ '★' if r.rare else '' }}</td>
+      <td>{{ '★' if r.rare else '' }}{{ ' raid named' if r.named else (' raid trash' if r.raid_class else '') }}</td>
       <td>{{ r.kills or 0 }}</td>
       <td>{{ r.dialogue_lines or 0 }}</td>
       <td>{{ r.note or '' }}</td>

@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS npc_info (
     npc TEXT COLLATE NOCASE NOT NULL PRIMARY KEY,
     npc_type TEXT COLLATE NOCASE NULL,
     note TEXT COLLATE NOCASE NULL,
+    -- overrides the con's class (mob_facts.named/raid_class) on every page:
+    -- 'regular', 'raid trash' or 'raid named'; NULL = as the con said
+    mob_class TEXT NULL,
     confirmed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now', 'localtime'))
 );
 
@@ -218,7 +221,9 @@ CREATE TABLE IF NOT EXISTS mob_facts (
     level_min INTEGER NULL,
     level_max INTEGER NULL,
     rare INTEGER NOT NULL DEFAULT 0,          -- a con said so, here
-    hp_samples INTEGER NOT NULL DEFAULT 0,    -- rare mobs only: one rare is up at a time,
+    named INTEGER NOT NULL DEFAULT 0,          -- raid named: a con here was followed by "would take an army to defeat"
+    raid_class INTEGER NOT NULL DEFAULT 0,     -- raid trash: ... by "would take considerable effort to defeat"
+    hp_samples INTEGER NOT NULL DEFAULT 0,    -- rare/named mobs only: one is up at a time,
     hp_min INTEGER NULL,                      -- so damage taken until it died is its HP
     hp_max INTEGER NULL,                      -- (low if others' damage is missing from the log)
     first_seen TEXT NOT NULL,

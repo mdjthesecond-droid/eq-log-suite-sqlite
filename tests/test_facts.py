@@ -263,6 +263,37 @@ def test_eql_task_rewards_and_repeats():
                    (BASE + timedelta(seconds=10), BASE + timedelta(seconds=20), "Hamed's Ring of Tears", 1)], got
 
 
+def test_con_class_named_and_raid():
+    # Real shape (Master Yael, 2026-11-13): the army line is its own line,
+    # same second as the con, and names no mob.
+    d = TMP / "named"
+    d.mkdir()
+    log = d / "eqlog_India_s1.txt"
+    log.write_text("".join([
+        L(0, "You have entered Kedge Keep."),
+        L(1, "Master Yael scowls at you, ready to attack -- what would you like your tombstone to say? (Lvl: 56)"),
+        L(1, "This creature would take an army to defeat!"),
+        L(2, "You pierce Master Yael for 500 points of damage."),
+        L(3, "You pierce Master Yael for 700 points of damage."),
+        L(4, "Master Yael has been slain by Risutachi!"),
+        L(10, "A ghoul scowls at you, ready to attack -- looks kind of dangerous. (Lvl: 14)"),
+        L(20, "This creature would take an army to defeat!"),       # not the same second as a con
+        L(30, "An ire ghast scowls at you, ready to attack -- looks like it would wipe the floor with you! (Lvl: 50)"),
+        L(30, "This creature would take considerable effort to defeat!"),
+        L(31, "You pierce an ire ghast for 300 points of damage."),
+        L(32, "An ire ghast has been slain by Risutachi!"),
+    ]), newline="")
+    import_file(str(log), "eql", None, None)
+    y = mob("Master Yael", "Kedge Keep")
+    assert (y["named"], y["rare"], y["hp_samples"], y["hp_min"], y["hp_max"]) == (1, 0, 1, 1200, 1200), dict(y)
+    g = mob("a ghoul", "Kedge Keep")
+    assert (g["named"], g["raid_class"]) == (0, 0), dict(g)
+    # raid trash: flagged, but no HP (several can be up at once)
+    r = mob("an ire ghast", "Kedge Keep")
+    assert (r["named"], r["raid_class"], r["hp_samples"]) == (0, 1, 0), dict(r)
+    assert y["raid_class"] == 0, dict(y)
+
+
 def test_copy_of_same_log_adds_no_facts():
     before = ([dict(r) for r in facts_rows("mob_facts")], [dict(r) for r in facts_rows("loot_facts")],
               [dict(r) for r in facts_rows("ground_spawn_facts")],

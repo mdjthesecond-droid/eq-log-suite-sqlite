@@ -1540,7 +1540,7 @@ def _compute_zone_detail(game, zone, tier="all", solo="any"):
             # NPCs that conned, spoke or died here (not ones only looted or
             # traded with -- as before).
             cur.execute(
-                "SELECT f.npc, MAX(f.level_max) AS level, MAX(f.rare) AS rare, "
+                "SELECT f.npc, MAX(f.level_max) AS level, MAX(f.rare) AS rare, MAX(f.named) AS named, MAX(f.raid_class) AS raid_class, "
                 "SUM(f.deaths) AS kills, SUM(f.dialogue_lines) AS dialogue_lines "
                 "FROM mob_facts f JOIN games g ON g.id=f.game_id "
                 f"WHERE {where} AND (f.cons>0 OR f.dialogue_lines>0 OR f.deaths>0) "
@@ -1548,6 +1548,9 @@ def _compute_zone_detail(game, zone, tier="all", solo="any"):
                 params,
             )
             npcs = cur.fetchall()
+            classes = _npc_class_overrides(cur, [n["npc"] for n in npcs])
+            for n in npcs:
+                _apply_mob_class(n, classes.get(n["npc"].lower()))
 
             cur.execute(
                 "SELECT f.npc, f.item, ROUND(1.0 * SUM(f.qty_total) / SUM(f.drops), 1) AS avg_qty, "
@@ -1668,7 +1671,7 @@ def _compute_npc_list(game, search="", zone=""):
     # second you zoned counts where it died.
     sql = (
         "SELECT mf.npc, MIN(mf.level_min) AS level_min, MAX(mf.level_max) AS level_max, "
-        "  MAX(mf.rare) AS rare, (SUM(mf.vendor_events) > 0) AS vendor, "
+        "  MAX(mf.rare) AS rare, MAX(mf.named) AS named, MAX(mf.raid_class) AS raid_class, (SUM(mf.vendor_events) > 0) AS vendor, "
         "  SUM(mf.dialogue_lines) AS dialogue_lines, SUM(mf.deaths) AS kills, "
         "  REPLACE(GROUP_CONCAT(DISTINCT NULLIF(mf.base_zone, '') ORDER BY NULLIF(mf.base_zone, '')), ',', ', ') AS zones "
         "FROM mob_facts mf JOIN games g ON g.id=mf.game_id WHERE g.code=%s AND mf.listed=1 GROUP BY mf.npc"
@@ -1693,7 +1696,7 @@ def _compute_npc_list(game, search="", zone=""):
             overrides = {}
             if names:
                 fmt = ",".join(["%s"] * len(names))
-                cur.execute(f"SELECT npc, npc_type, note FROM npc_info WHERE npc IN ({fmt})", names)
+                cur.execute(f"SELECT npc, npc_type, note, mob_class FROM npc_info WHERE npc IN ({fmt})", names)
                 # Matched case-insensitively -- npc_info.npc was saved via
                 # whatever casing a different query's GROUP BY happened to
                 # pick as that NPC's representative row at the time (e.g.
@@ -1709,13 +1712,39 @@ def _compute_npc_list(game, search="", zone=""):
         r["suggested_type"] = _suggest_npc_type(r["npc"], r)
         r["npc_type"] = (override["npc_type"] if override and override["npc_type"] else r["suggested_type"])
         r["note"] = override["note"] if override else None
+        _apply_mob_class(r, override["mob_class"] if override else None)
     return rows
+
+
+MOB_CLASSES = ("regular", "raid trash", "raid named")
+
+
+def _apply_mob_class(row, mob_class):
+    """npc_info.mob_class, a manual override of the class the con line
+    gave (e.g. a spite golem: an "army" con, but really raid trash). Sets
+    the row's named/raid_class flags to match; HP shows for raid nameds
+    only, so callers hide it when this clears `named`."""
+    if mob_class in MOB_CLASSES:
+        row["named"] = int(mob_class == "raid named")
+        row["raid_class"] = int(mob_class == "raid trash")
+        row["class_overridden"] = True
+    return row
+
+
+def _npc_class_overrides(cur, names):
+    # name (lowercase) -> npc_info.mob_class, matched case-insensitively
+    # (see _compute_npc_list)
+    if not names:
+        return {}
+    fmt = ",".join(["%s"] * len(names))
+    cur.execute(f"SELECT npc, mob_class FROM npc_info WHERE mob_class IS NOT NULL AND npc IN ({fmt})", list(names))
+    return {r["npc"].lower(): r["mob_class"] for r in cur.fetchall()}
 
 
 def _compute_npc_combat_tiers(game, name):
     # Per zone tier, from the knowledge base (facts.py): level range from
-    # cons, your kills (killing blow yours), and HP -- for rare mobs only,
-    # since only one is ever up at a time, as the range of the damage each
+    # cons, your kills (killing blow yours), and HP -- for rare and named mobs
+    # only, since only one is ever up at a time, as the range of the damage each
     # one took until it died (it reads low if others' damage is missing from
     # your log). An ordinary name can't be pinned to one mob, so no HP.
     conn = db.get_connection()
@@ -1724,7 +1753,7 @@ def _compute_npc_combat_tiers(game, name):
             cur.execute(
                 "SELECT f.tier, MAX(zv.tier_label) AS tier_label, SUM(f.kills_by_you) AS kills, "
                 "  MIN(f.level_min) AS level_min, MAX(f.level_max) AS level_max, MAX(f.rare) AS rare, "
-                "  MIN(f.hp_min) AS hp_min, MAX(f.hp_max) AS hp_max, SUM(f.hp_samples) AS hp_samples "
+                "  MAX(f.named) AS named, MIN(f.hp_min) AS hp_min, MAX(f.hp_max) AS hp_max, SUM(f.hp_samples) AS hp_samples "
                 "FROM mob_facts f JOIN games g ON g.id=f.game_id "
                 "LEFT JOIN (SELECT DISTINCT base_zone, tier, tier_label FROM zone_visits) zv "
                 "  ON zv.base_zone=f.base_zone AND zv.tier=f.tier "
@@ -1737,7 +1766,7 @@ def _compute_npc_combat_tiers(game, name):
         conn.close()
     for r in rows:
         r["tier"] = str(r["tier"])
-        if not r["rare"]:
+        if not (r["rare"] or r["named"]):
             r["hp_min"] = r["hp_max"] = None
     return rows
 
@@ -1767,13 +1796,13 @@ def _compute_npc_abilities(game, name):
 def _compute_npc_detail(game, name, tier="all"):
     # From the knowledge base (facts.py): zones, level range, rare, kills,
     # loot (and its tier pulldown), the vendor catalog, the combat table
-    # (HP for rares only) and the mob's attacks and spells. The dialogue
+    # (HP for rare/named mobs only) and the mob's attacks and spells. The dialogue
     # transcript is history, from the kept history lines.
     conn = db.get_connection()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT f.base_zone, f.tier, f.level_min, f.level_max, f.rare, f.deaths, f.vendor_events, f.listed "
+                "SELECT f.base_zone, f.tier, f.level_min, f.level_max, f.rare, f.named, f.raid_class, f.deaths, f.vendor_events, f.listed "
                 "FROM mob_facts f JOIN games g ON g.id=f.game_id WHERE g.code=%s AND f.npc=%s",
                 (game, name),
             )
@@ -1807,7 +1836,7 @@ def _compute_npc_detail(game, name, tier="all"):
             )
             catalog = cur.fetchall()
 
-            cur.execute("SELECT npc_type, note FROM npc_info WHERE npc=%s", (name,))
+            cur.execute("SELECT npc_type, note, mob_class FROM npc_info WHERE npc=%s", (name,))
             override = cur.fetchone()
     finally:
         conn.close()
@@ -1818,14 +1847,27 @@ def _compute_npc_detail(game, name, tier="all"):
     detail = _npc_dialogue_part(game, name)
     attacks, spells = _compute_npc_abilities(game, name)
     suggested_type = _suggest_npc_type(name, {"vendor": is_vendor})
+    mob_class = override["mob_class"] if override else None
+    combat_tiers = _compute_npc_combat_tiers(game, name)
+    for t in combat_tiers:
+        _apply_mob_class(t, mob_class)
+        if not (t["rare"] or t["named"]):
+            t["hp_min"] = t["hp_max"] = None
+    cls = _apply_mob_class({"named": int(any(m["named"] for m in mobs)),
+                            "raid_class": int(any(m["raid_class"] for m in mobs))}, mob_class)
     return {
         "name": name,
         "zones": sorted({m["base_zone"] for m in mobs if m["listed"] and m["base_zone"]}),
         "level_min": min(levels_min) if levels_min else None,
         "level_max": max(levels_max) if levels_max else None,
         "rare": any(m["rare"] for m in mobs),
+        "named": bool(cls["named"]),
+        "raid_class": bool(cls["raid_class"]),
+        "class_overridden": bool(cls.get("class_overridden")),
+        "mob_class": mob_class,
+        "mob_classes": MOB_CLASSES,
         "total_kills": sum(m["deaths"] for m in mobs),
-        "combat_tiers": _compute_npc_combat_tiers(game, name),
+        "combat_tiers": combat_tiers,
         "attacks": attacks,
         "spells": spells,
         "vendor": is_vendor,
@@ -1897,14 +1939,16 @@ def npc_detail_eq(request: Request, npc: str, tier: str = "all"):
 
 
 @app.post("/npc-info/set")
-def npc_info_set(npc: str = Form(...), npc_type: str = Form(""), note: str = Form(""), game: str = Form("eql")):
+def npc_info_set(npc: str = Form(...), npc_type: str = Form(""), note: str = Form(""), mob_class: str = Form(""),
+                 game: str = Form("eql")):
+    mob_class = mob_class if mob_class in MOB_CLASSES else None
     conn = db.get_connection()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO npc_info (npc, npc_type, note) VALUES (%s,%s,%s) "
-                "ON DUPLICATE KEY UPDATE npc_type=VALUES(npc_type), note=VALUES(note)",
-                (npc, npc_type or None, note or None),
+                "INSERT INTO npc_info (npc, npc_type, note, mob_class) VALUES (%s,%s,%s,%s) "
+                "ON DUPLICATE KEY UPDATE npc_type=VALUES(npc_type), note=VALUES(note), mob_class=VALUES(mob_class)",
+                (npc, npc_type or None, note or None, mob_class),
             )
         conn.commit()
     finally:
