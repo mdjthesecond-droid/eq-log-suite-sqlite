@@ -8,8 +8,16 @@
   <script>
     // In the app window (eq_log_suite/desktop.py), a page's new tab opens
     // as another app window instead of in the browser.
+    // That covers window.open() and <a target="_blank"> links (e.g. "full
+    // breakdown ↗") -- pywebview sends the latter to the system browser.
     window.addEventListener("pywebviewready", () => {
       window.open = (url) => { window.pywebview.api.open_window(String(url)); return null; };
+      document.addEventListener("click", (e) => {
+        const a = e.target.closest && e.target.closest('a[target="_blank"]');
+        if (!a || !a.href || e.defaultPrevented || e.button !== 0) return;
+        e.preventDefault();
+        window.pywebview.api.open_window(a.href);
+      }, true);
     });
   </script>
 </head>
