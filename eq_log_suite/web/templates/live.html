@@ -9,6 +9,29 @@
   Current zone: <span id="zone-value" style="font-weight:700;">{{ current_zone or '(unknown -- no zone_change recorded yet)' }}</span>
 </div>
 
+<h2>Experience</h2>
+<div id="xp-box" style="padding:0.8rem 1rem; border:1px solid var(--border); border-radius:6px; margin-bottom:1.5rem;">
+  <div style="display:flex; gap:1.5rem; align-items:baseline; flex-wrap:wrap; font-size:1.4rem; margin-bottom:0.2rem;">
+    <span id="xp-rate" style="font-weight:700;">XP --</span>
+    <span id="xp-rolling" style="font-size:1rem;"></span>
+    <span id="xp-level" style="font-size:1rem;"></span>
+  </div>
+  <div id="xp-detail" style="opacity:0.8; font-size:0.95rem; margin-bottom:0.6rem;"></div>
+  <details id="xp-sessions-wrap">
+    <summary>XP sessions in this window</summary>
+    <div class="scroll-frame">
+    <table>
+      <thead><tr><th>start</th><th>zone</th><th>length</th><th>XP gained</th><th>XP/hr</th>
+        <th>gains</th><th>avg/gain</th><th>dings</th><th>rewards (no %)</th></tr></thead>
+      <tbody id="xp-sessions-body"></tbody>
+    </table>
+    </div>
+  </details>
+  <p style="opacity:0.6; font-size:0.85rem; margin:0.4rem 0 0;">XP is % of a level. A session is a run of
+  XP gains with no gap over <span id="xp-gap">10</span> min. Level progress is summed since the last ding, so it's only
+  approximate: the log doesn't say how much of the ding kill rolled over (summing real levels gives 100% ± about 3%). Worked out from the loaded window each time; nothing is saved.</p>
+</div>
+
 <h2>Active Encounter</h2>
 <div id="active-box" style="padding:0.8rem 1rem; border:1px solid var(--border); border-radius:6px; margin-bottom:1.5rem;">
   <div style="display:flex; gap:1.5rem; align-items:baseline; flex-wrap:wrap; font-size:1.4rem; margin-bottom:0.2rem;">
@@ -471,6 +494,53 @@ imported log -- see <a href="/encounters">Encounters</a>.</p>
     }
   }
 
+  // ---- Experience box: server-computed from the loaded window (/api/xp).
+  function fmtDur(sec) {
+    if (sec == null) return "--";
+    const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+    return h ? `${h}h ${m}m` : `${m}m`;
+  }
+  function fmtRate(r) { return r == null ? "--" : `${r.toFixed(1)}%/hr`; }
+  async function loadXp() {
+    const res = await fetch("/api/xp");
+    const d = await res.json();
+    const rateEl = document.getElementById("xp-rate");
+    const detail = document.getElementById("xp-detail");
+    if (!d.ready || !d.sessions.length) {
+      rateEl.textContent = "XP --";
+      detail.textContent = d.ready ? "No XP gained in this window yet." : "";
+      document.getElementById("xp-sessions-wrap").style.display = "none";
+      return;
+    }
+    document.getElementById("xp-gap").textContent = Math.round(d.gap_s / 60);
+    const c = d.current;
+    rateEl.textContent = c ? `XP ${fmtRate(c.pct_per_hour)}` : "XP -- (no XP in the last 10 min)";
+    document.getElementById("xp-rolling").textContent = c
+      ? `last 15m ${fmtRate(d.rolling["15m"])} · last 1h ${fmtRate(d.rolling["1h"])}` : "";
+    const lv = d.level;
+    document.getElementById("xp-level").textContent = lv
+      ? `Level ${lv.level} + ${lv.at_least ? "≥" : "~"}${lv.progress_pct.toFixed(1)}%` +
+        (lv.eta_s != null ? ` · next level in ~${fmtDur(lv.eta_s)}` : "")
+      : "Level -- (no ding in this window)";
+    detail.textContent = c
+      ? `This session: ${c.pct.toFixed(2)}% in ${fmtDur(c.duration_s)} -- ${c.gains} gains, ` +
+        `avg ${c.avg_pct.toFixed(2)}%` + (c.dings.length ? ` -- dinged ${c.dings.join(", ")}` : "") +
+        (c.zone ? ` -- ${c.zone}` : "")
+      : `Last session ended ${d.sessions[0].end}.`;
+    const body = document.getElementById("xp-sessions-body");
+    body.innerHTML = "";
+    for (const x of d.sessions) {
+      const tr = document.createElement("tr");
+      if (x.current) tr.style.fontWeight = "700";
+      tr.innerHTML = `<td>${esc(x.start)}</td><td>${esc(x.zone || "")}</td><td>${fmtDur(x.duration_s)}</td>` +
+        `<td>${x.pct.toFixed(2)}%</td><td>${fmtRate(x.pct_per_hour)}</td><td>${x.gains}</td>` +
+        `<td>${x.avg_pct.toFixed(2)}%</td><td>${x.dings.join(", ")}</td><td>${x.unquantified || ""}</td>`;
+      body.appendChild(tr);
+    }
+    document.getElementById("xp-sessions-wrap").style.display = "";
+  }
+
+  setInterval(loadXp, 5000);
   setInterval(poll, 1000);
   setInterval(renderActive, 250);
   setInterval(loadEncounters, 10000);
@@ -478,10 +548,11 @@ imported log -- see <a href="/encounters">Encounters</a>.</p>
   // by the browser -- confirmed real, 2026-11-07: no polls at all for minutes.
   // Catch up the moment it's looked at again.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") { poll(); loadEncounters(); }
+    if (document.visibilityState === "visible") { poll(); loadEncounters(); loadXp(); }
   });
-  window.addEventListener("focus", () => { poll(); loadEncounters(); });
+  window.addEventListener("focus", () => { poll(); loadEncounters(); loadXp(); });
   poll();
   loadEncounters();
+  loadXp();
 </script>
 {% endblock %}

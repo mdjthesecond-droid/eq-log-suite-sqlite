@@ -559,12 +559,32 @@ def h_zone_change(m):
 
 
 def h_exp(m):
+    # percent = share of the current level. The forms without one are
+    # quest/task hand-ins and the Dungeon Crawl completion reward: XP was
+    # gained, but the log doesn't say how much (percent None).
+    gd = m.groupdict()
+    extra = {"percent": float(gd["pct"]) if gd.get("pct") else None}
+    if gd.get("bonus"):
+        extra["bonus"] = True
+    if gd.get("party"):
+        extra["party"] = True
+    if gd.get("crawl"):
+        extra["crawl"] = True
     return ParsedEvent(
         ts=None, raw_line=None, event_type="exp",
         source_name="You", source_type="you",
         target_name=None, target_type=None,
         verb=None, amount=None, outcome=None,
-        extra={"percent": float(m.group("pct"))},
+        extra=extra,
+    )
+
+
+def h_level_up(m):
+    return ParsedEvent(
+        ts=None, raw_line=None, event_type="level_up",
+        source_name="You", source_type="you",
+        target_name=None, target_type=None,
+        verb=None, amount=int(m.group("level")), outcome=None,
     )
 
 
@@ -1040,7 +1060,16 @@ class EQLegendsParser(GameParser):
 
         (re.compile(r"^You have entered (?P<zone>.+?)\.$"), h_zone_change),
 
-        (re.compile(r"^You gain experience! \((?P<pct>[\d.]+)%\)$"), h_exp),
+        # Every form seen in real logs (2026-11-30 scan of all of them):
+        # "You gain experience! (2.07%)", "... experience (with a bonus)!
+        # (N%)", "You gain party experience! (N%)", the percent-less
+        # "You gain experience!" (quest hand-ins) and the crawl reward.
+        (re.compile(
+            r"^You gain (?P<party>party )?experience(?P<bonus> \(with a bonus\))?!"
+            r"(?: \((?P<pct>[\d.]+)%\))?$"
+        ), h_exp),
+        (re.compile(r"^You gained reward experience from the (?P<crawl>Dungeon Crawl)!$"), h_exp),
+        (re.compile(r"^You have gained a level! Welcome to level (?P<level>\d+)!$"), h_level_up),
 
         (re.compile(r"^You receive (?P<text>.+) from the corpse\.$"), h_currency),
 

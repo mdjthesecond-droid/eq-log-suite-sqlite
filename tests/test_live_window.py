@@ -271,6 +271,53 @@ def test_lists_rotated_and_recent():
     assert elsewhere.name in names and not names[elsewhere.name]["in_default_folder"]
 
 
+def test_exp_line_forms():
+    # Every XP form found in real logs (2026-11-30 scan).
+    base = datetime(2026, 11, 30, 10, 0, 0)
+    cases = {
+        "You gain experience! (2.074%)": {"percent": 2.074},
+        "You gain experience (with a bonus)! (1.878%)": {"percent": 1.878, "bonus": True},
+        "You gain party experience! (0.5%)": {"percent": 0.5, "party": True},
+        "You gain experience!": {"percent": None},
+        "You gained reward experience from the Dungeon Crawl!": {"percent": None, "crawl": True},
+    }
+    for text, extra in cases.items():
+        e = EQLegendsParser.parse_line(line(base, text).decode())
+        assert e and e.event_type == "exp" and e.extra == extra, (text, e)
+    e = EQLegendsParser.parse_line(line(base, "You have gained a level! Welcome to level 30!").decode())
+    assert e.event_type == "level_up" and e.amount == 30
+    e = EQLegendsParser.parse_line(line(base, "You receive no experience for defeating this creature as you are in a raid.").decode())
+    assert e is None or e.event_type != "exp"
+
+
+def test_xp_per_hour():
+    import json
+    from eq_log_suite.web.app import api_xp
+    log = LOGS / "eqlog_Xper_testserver.txt"
+    base = datetime.now().replace(microsecond=0) - timedelta(hours=2)
+    with open(log, "wb") as f:
+        f.write(line(base, "You have entered Solusek's Eye 1 (Awakened)."))
+        # session 1: 3 x 1% over 20 min
+        for m in (0, 10, 20):
+            f.write(line(base + timedelta(minutes=m), "You gain experience! (1.000%)"))
+        # 30 min gap, then session 2: a ding, 6 x 2% over 30 min, a quest reward
+        b2 = base + timedelta(minutes=50)
+        f.write(line(b2, "You have gained a level! Welcome to level 30!"))
+        for m in range(0, 31, 6):
+            f.write(line(b2 + timedelta(minutes=m), "You gain experience (with a bonus)! (2.000%)"))
+        f.write(line(b2 + timedelta(minutes=30), "You gain experience!"))
+    lw.select(str(log), "24h")
+    d = json.loads(api_xp().body)
+    s2, s1 = d["sessions"]
+    assert (s1["pct"], s1["gains"], s1["duration_s"], s1["pct_per_hour"]) == (3.0, 3, 1200, 9.0), s1
+    assert s1["zone"] == "Solusek's Eye 1 (Awakened)" and not s1["current"]
+    assert s2["current"] and s2["pct"] == 12.0 and s2["dings"] == [30] and s2["unquantified"] == 1, s2
+    assert d["current"]["pct_per_hour"] == 24.0                    # 12% in 30 min
+    assert d["rolling"]["15m"] == 24.0                             # 3 gains after now-15m: 6% / 15m
+    assert d["level"]["level"] == 30 and d["level"]["progress_pct"] == 12.0 and d["level"]["at_least"]
+    assert d["level"]["eta_s"] == round(88 / 24 * 3600)
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in list(globals().items()):

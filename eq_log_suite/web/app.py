@@ -823,7 +823,8 @@ def _compute_dialogue(game, character="", npc="", zone="", exclude_chatter=False
             reward_extras.append({
                 "ts": er["ts"], "character_name": tc["character_name"], "kind": "exp",
                 "npc": tc["npc"], "zone": tc["zone"],
-                "text": f'{float(er["percent"]):.3g}% experience', "amount": None,
+                "text": (f'{_json_float(er["percent"]):.3g}% experience' if _json_float(er["percent"]) is not None
+                         else "experience"), "amount": None,
             })
         for fr in _within_window(faction_by_char, faction_ts_by_char, tc["character_name"], tc["ts"]):
             sign = "+" if fr["delta"] >= 0 else ""
@@ -1974,6 +1975,130 @@ def events_since(last_id: int, limit: int = 200):
     finally:
         conn.close()
     return JSONResponse({"generation": generation, "events": [{**r, "ts": r["ts"].isoformat()} for r in rows]})
+
+
+# XP/hour (the Live page's Experience box). Computed on every request from
+# the loaded Live window only -- never stored: a rate depends on where you
+# draw the session lines, so it isn't knowledge (user, 2026-11-30).
+# An "XP session" is a run of XP gains with no gap over XP_SESSION_GAP_S.
+XP_SESSION_GAP_S = 600
+XP_ROLLING_WINDOWS_S = (("15m", 900), ("1h", 3600))
+
+
+def _json_float(v):
+    """A JSON_EXTRACT'd number: sqlite_compat's `->` gives JSON text, so a
+    JSON null comes back as the string 'null' rather than None."""
+    return None if v is None or v == "null" else float(v)
+
+
+def _xp_sessions(rows):
+    """rows: exp/level_up/zone_change events ordered by ts. Returns sessions
+    (oldest first) of quantified XP gains, split on XP_SESSION_GAP_S."""
+    sessions, zone, cur, pending_dings = [], None, None, []
+    for r in rows:
+        if r["event_type"] == "zone_change":
+            zone = r["target_name"]
+            continue
+        if r["event_type"] == "level_up":
+            # The log writes "Welcome to level N" BEFORE the XP line of the
+            # kill that caused it, so a ding belongs to the next gain's session.
+            pending_dings.append(r["amount"])
+            continue
+        pct = r["percent"]
+        if pct is None:  # quest/crawl reward: XP gained, amount unknown
+            if cur is not None:
+                cur["unquantified"] += 1
+            continue
+        if cur is None or (r["ts"] - cur["end"]).total_seconds() > XP_SESSION_GAP_S:
+            cur = {"start": r["ts"], "end": r["ts"], "zone": zone, "pct": 0.0, "gains": 0,
+                   "unquantified": 0, "dings": []}
+            sessions.append(cur)
+        cur["end"] = r["ts"]
+        cur["pct"] += pct
+        cur["gains"] += 1
+        cur["dings"] += pending_dings
+        pending_dings = []
+    if cur is not None:
+        cur["dings"] += pending_dings
+    return sessions
+
+
+@app.get("/api/xp")
+def api_xp():
+    window = live_window.state()
+    if not window or window.get("missing"):
+        return JSONResponse({"ready": False})
+    conn = live_window.connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT ts, event_type, target_name, amount, JSON_EXTRACT(extra,'$.percent') AS percent "
+                "FROM events WHERE event_type IN ('exp','level_up') "
+                "OR (event_type='zone_change' AND source_type='you') ORDER BY ts, id"
+            )
+            rows = cur.fetchall()
+            # "now" = the newest line read from the log: wall-clock time
+            # while tailing, and still meaningful when reviewing an old window.
+            cur.execute("SELECT MAX(ts) AS ts FROM events")
+            now = cur.fetchone()["ts"]
+    finally:
+        conn.close()
+    for r in rows:
+        r["percent"] = _json_float(r["percent"])
+    sessions = _xp_sessions(rows)
+    if not sessions or now is None:
+        return JSONResponse({"ready": True, "sessions": []})
+
+    last = sessions[-1]
+    ongoing = (now - last["end"]).total_seconds() <= XP_SESSION_GAP_S
+    gains = [r for r in rows if r["event_type"] == "exp" and r["percent"] is not None]
+
+    def per_hour(pct, seconds):
+        return pct * 3600 / seconds if seconds >= 60 else None
+
+    def session_json(sess, is_current):
+        end = now if is_current else sess["end"]
+        secs = (end - sess["start"]).total_seconds()
+        return {
+            "start": sess["start"].isoformat(sep=" "), "end": sess["end"].isoformat(sep=" "),
+            "zone": sess["zone"], "duration_s": round(secs), "pct": round(sess["pct"], 3),
+            "gains": sess["gains"], "avg_pct": round(sess["pct"] / sess["gains"], 3),
+            "unquantified": sess["unquantified"], "dings": sess["dings"],
+            "pct_per_hour": per_hour(sess["pct"], secs), "current": is_current,
+        }
+
+    current = session_json(last, True) if ongoing else None
+    rolling = {}
+    if ongoing:
+        for label, span in XP_ROLLING_WINDOWS_S:
+            # Clipped to the session start: a run 10 minutes old shouldn't
+            # read as a quarter of its rate over a 1h window.
+            since = max(now - timedelta(seconds=span), last["start"])
+            pct = sum(r["percent"] for r in gains if r["ts"] > since)
+            rolling[label] = per_hour(pct, (now - since).total_seconds())
+
+    # Level progress: only known after a ding inside the window, and only
+    # roughly -- the ding kill's XP line comes after "Welcome to level N" and
+    # summing whole levels in real logs gives 100% +/- ~3% either way it's
+    # assigned (checked all 78 dings, 2026-11-30). Quest/crawl XP has no
+    # percent, so after one the progress is a lower bound.
+    level = None
+    dings = [r for r in rows if r["event_type"] == "level_up"]
+    if dings:
+        ding = dings[-1]
+        after = [r for r in rows if r["event_type"] == "exp" and r["ts"] >= ding["ts"]]
+        progress = sum(r["percent"] for r in after if r["percent"] is not None)
+        level = {"level": ding["amount"], "progress_pct": round(progress, 2),
+                 "at_least": any(r["percent"] is None for r in after)}
+        rate = (current or {}).get("pct_per_hour")
+        if rate and progress < 100:
+            level["eta_s"] = round((100 - progress) / rate * 3600)
+
+    return JSONResponse({
+        "ready": True, "now": now.isoformat(sep=" "), "current": current, "rolling": rolling,
+        "level": level, "gap_s": XP_SESSION_GAP_S,
+        "sessions": [session_json(x, ongoing and x is last) for x in reversed(sessions)],
+    })
 
 
 DAMAGE_EVENT_TYPES_SQL = "('melee','spell_damage','ability_damage')"
