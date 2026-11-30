@@ -286,6 +286,20 @@ def test_exp_line_forms():
         assert e and e.event_type == "exp" and e.extra == extra, (text, e)
     e = EQLegendsParser.parse_line(line(base, "You have gained a level! Welcome to level 30!").decode())
     assert e.event_type == "level_up" and e.amount == 30
+    for text, gained, total in (
+        ("You have gained an ability point!  You now have 3 ability points.", 1, 3),
+        ("You have gained an ability point!  You now have 1 ability point.", 1, 1),
+        ("You have gained 2 ability point(s)!  You now have 7 ability point(s).", 2, 7),
+    ):
+        e = EQLegendsParser.parse_line(line(base, text).decode())
+        assert e.event_type == "aa_point" and e.amount == gained and e.extra == {"total": total}, text
+    for text, ability, cost in (
+        ('You have gained the ability "Steadfast Will" at a cost of 2 ability points.', "Steadfast Will", 2),
+        ("You have improved Steadfast Will 3 at a cost of 3 ability points.", "Steadfast Will 3", 3),
+        ("You have improved Mnemonic Retention 2 at a cost of 1 ability point.", "Mnemonic Retention 2", 1),
+    ):
+        e = EQLegendsParser.parse_line(line(base, text).decode())
+        assert e.event_type == "aa_spent" and e.target_name == ability and e.amount == cost, text
     e = EQLegendsParser.parse_line(line(base, "You receive no experience for defeating this creature as you are in a raid.").decode())
     assert e is None or e.event_type != "exp"
 
@@ -306,6 +320,9 @@ def test_xp_per_hour():
         for m in range(0, 31, 6):
             f.write(line(b2 + timedelta(minutes=m), "You gain experience (with a bonus)! (2.000%)"))
         f.write(line(b2 + timedelta(minutes=30), "You gain experience!"))
+        f.write(line(b2 + timedelta(minutes=12), "You have gained an ability point!  You now have 4 ability points."))
+        f.write(line(b2 + timedelta(minutes=13), "You have improved Steadfast Will 3 at a cost of 3 ability points."))
+        f.write(line(b2 + timedelta(minutes=24), "You have gained an ability point!  You now have 2 ability points."))
     lw.select(str(log), "24h")
     d = json.loads(api_xp().body)
     s2, s1 = d["sessions"]
@@ -316,6 +333,9 @@ def test_xp_per_hour():
     assert d["rolling"]["15m"] == 24.0                             # 3 gains after now-15m: 6% / 15m
     assert d["level"]["level"] == 30 and d["level"]["progress_pct"] == 12.0 and d["level"]["at_least"]
     assert d["level"]["eta_s"] == round(88 / 24 * 3600)
+    assert s2["aa"] == 2 and s2["aa_per_hour"] == 4.0 and s1["aa"] == 0   # 2 AA in 30 min
+    assert d["aa_unspent"] == 2                                    # last "now have 2", nothing spent after
+    assert d["rolling"]["aa_15m"] == 4.0                           # the 24-min point: 1 in 15 min
 
 
 if __name__ == "__main__":

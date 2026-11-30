@@ -1992,30 +1992,35 @@ def _json_float(v):
 
 
 def _xp_sessions(rows):
-    """rows: exp/level_up/zone_change events ordered by ts. Returns sessions
-    (oldest first) of quantified XP gains, split on XP_SESSION_GAP_S."""
+    """rows: exp/level_up/aa_point/zone_change events ordered by ts. Returns
+    sessions (oldest first): runs of quantified XP gains and AA points with no
+    gap over XP_SESSION_GAP_S. AA points count as activity on their own, so
+    a session still forms at level cap if the % lines ever stop."""
     sessions, zone, cur, pending_dings = [], None, None, []
     for r in rows:
-        if r["event_type"] == "zone_change":
+        kind = r["event_type"]
+        if kind == "zone_change":
             zone = r["target_name"]
             continue
-        if r["event_type"] == "level_up":
+        if kind == "level_up":
             # The log writes "Welcome to level N" BEFORE the XP line of the
             # kill that caused it, so a ding belongs to the next gain's session.
             pending_dings.append(r["amount"])
             continue
-        pct = r["percent"]
-        if pct is None:  # quest/crawl reward: XP gained, amount unknown
+        if kind == "exp" and r["percent"] is None:  # quest/crawl reward: amount unknown
             if cur is not None:
                 cur["unquantified"] += 1
             continue
         if cur is None or (r["ts"] - cur["end"]).total_seconds() > XP_SESSION_GAP_S:
             cur = {"start": r["ts"], "end": r["ts"], "zone": zone, "pct": 0.0, "gains": 0,
-                   "unquantified": 0, "dings": []}
+                   "unquantified": 0, "dings": [], "aa": 0}
             sessions.append(cur)
         cur["end"] = r["ts"]
-        cur["pct"] += pct
-        cur["gains"] += 1
+        if kind == "aa_point":
+            cur["aa"] += r["amount"]
+        else:
+            cur["pct"] += r["percent"]
+            cur["gains"] += 1
         cur["dings"] += pending_dings
         pending_dings = []
     if cur is not None:
@@ -2032,8 +2037,9 @@ def api_xp():
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT ts, event_type, target_name, amount, JSON_EXTRACT(extra,'$.percent') AS percent "
-                "FROM events WHERE event_type IN ('exp','level_up') "
+                "SELECT ts, event_type, target_name, amount, JSON_EXTRACT(extra,'$.percent') AS percent, "
+                "JSON_EXTRACT(extra,'$.total') AS total "
+                "FROM events WHERE event_type IN ('exp','level_up','aa_point','aa_spent') "
                 "OR (event_type='zone_change' AND source_type='you') ORDER BY ts, id"
             )
             rows = cur.fetchall()
@@ -2045,13 +2051,21 @@ def api_xp():
         conn.close()
     for r in rows:
         r["percent"] = _json_float(r["percent"])
-    sessions = _xp_sessions(rows)
+    # Unspent AA: the last "You now have N ability points", less any spent since.
+    unspent = None
+    for r in rows:
+        if r["event_type"] == "aa_point":
+            unspent = int(_json_float(r["total"]))
+        elif r["event_type"] == "aa_spent" and unspent is not None:
+            unspent -= r["amount"]
+    sessions = _xp_sessions([r for r in rows if r["event_type"] != "aa_spent"])
     if not sessions or now is None:
-        return JSONResponse({"ready": True, "sessions": []})
+        return JSONResponse({"ready": True, "sessions": [], "aa_unspent": unspent})
 
     last = sessions[-1]
     ongoing = (now - last["end"]).total_seconds() <= XP_SESSION_GAP_S
     gains = [r for r in rows if r["event_type"] == "exp" and r["percent"] is not None]
+    aa_gains = [r for r in rows if r["event_type"] == "aa_point"]
 
     def per_hour(pct, seconds):
         return pct * 3600 / seconds if seconds >= 60 else None
@@ -2062,7 +2076,8 @@ def api_xp():
         return {
             "start": sess["start"].isoformat(sep=" "), "end": sess["end"].isoformat(sep=" "),
             "zone": sess["zone"], "duration_s": round(secs), "pct": round(sess["pct"], 3),
-            "gains": sess["gains"], "avg_pct": round(sess["pct"] / sess["gains"], 3),
+            "gains": sess["gains"], "avg_pct": round(sess["pct"] / sess["gains"], 3) if sess["gains"] else None,
+            "aa": sess["aa"], "aa_per_hour": per_hour(sess["aa"], secs),
             "unquantified": sess["unquantified"], "dings": sess["dings"],
             "pct_per_hour": per_hour(sess["pct"], secs), "current": is_current,
         }
@@ -2074,8 +2089,9 @@ def api_xp():
             # Clipped to the session start: a run 10 minutes old shouldn't
             # read as a quarter of its rate over a 1h window.
             since = max(now - timedelta(seconds=span), last["start"])
-            pct = sum(r["percent"] for r in gains if r["ts"] > since)
-            rolling[label] = per_hour(pct, (now - since).total_seconds())
+            secs = (now - since).total_seconds()
+            rolling[label] = per_hour(sum(r["percent"] for r in gains if r["ts"] > since), secs)
+            rolling["aa_" + label] = per_hour(sum(r["amount"] for r in aa_gains if r["ts"] > since), secs)
 
     # Level progress: only known after a ding inside the window, and only
     # roughly -- the ding kill's XP line comes after "Welcome to level N" and
@@ -2096,7 +2112,7 @@ def api_xp():
 
     return JSONResponse({
         "ready": True, "now": now.isoformat(sep=" "), "current": current, "rolling": rolling,
-        "level": level, "gap_s": XP_SESSION_GAP_S,
+        "level": level, "gap_s": XP_SESSION_GAP_S, "aa_unspent": unspent,
         "sessions": [session_json(x, ongoing and x is last) for x in reversed(sessions)],
     })
 

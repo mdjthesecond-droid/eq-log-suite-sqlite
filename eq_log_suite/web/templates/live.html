@@ -16,19 +16,23 @@
     <span id="xp-rolling" style="font-size:1rem;"></span>
     <span id="xp-level" style="font-size:1rem;"></span>
   </div>
+  <div style="display:flex; gap:1.5rem; align-items:baseline; flex-wrap:wrap; font-size:1.15rem; margin-bottom:0.2rem;">
+    <span id="aa-rate" style="font-weight:700;">AA --</span>
+    <span id="aa-detail" style="font-size:1rem;"></span>
+  </div>
   <div id="xp-detail" style="opacity:0.8; font-size:0.95rem; margin-bottom:0.6rem;"></div>
   <details id="xp-sessions-wrap">
     <summary>XP sessions in this window</summary>
     <div class="scroll-frame">
     <table>
       <thead><tr><th>start</th><th>zone</th><th>length</th><th>XP gained</th><th>XP/hr</th>
-        <th>gains</th><th>avg/gain</th><th>dings</th><th>rewards (no %)</th></tr></thead>
+        <th>AA</th><th>AA/hr</th><th>gains</th><th>avg/gain</th><th>dings</th><th>rewards (no %)</th></tr></thead>
       <tbody id="xp-sessions-body"></tbody>
     </table>
     </div>
   </details>
-  <p style="opacity:0.6; font-size:0.85rem; margin:0.4rem 0 0;">XP is % of a level. A session is a run of
-  XP gains with no gap over <span id="xp-gap">10</span> min. Level progress is summed since the last ding, so it's only
+  <p style="opacity:0.6; font-size:0.85rem; margin:0.4rem 0 0;">XP is % of a level; AA is ability points
+  gained. A session is a run of XP gains or AA points with no gap over <span id="xp-gap">10</span> min. Level progress is summed since the last ding, so it's only
   approximate: the log doesn't say how much of the ding kill rolled over (summing real levels gives 100% ± about 3%). Worked out from the loaded window each time; nothing is saved.</p>
 </div>
 
@@ -501,13 +505,19 @@ imported log -- see <a href="/encounters">Encounters</a>.</p>
     return h ? `${h}h ${m}m` : `${m}m`;
   }
   function fmtRate(r) { return r == null ? "--" : `${r.toFixed(1)}%/hr`; }
+  function fmtAaRate(r) { return r == null ? "--" : `${r.toFixed(2)}/hr`; }
   async function loadXp() {
     const res = await fetch("/api/xp");
     const d = await res.json();
     const rateEl = document.getElementById("xp-rate");
     const detail = document.getElementById("xp-detail");
+    const aaRateEl = document.getElementById("aa-rate");
+    const aaDetail = document.getElementById("aa-detail");
+    const unspentText = d.aa_unspent == null ? "" : `unspent ${d.aa_unspent}`;
     if (!d.ready || !d.sessions.length) {
       rateEl.textContent = "XP --";
+      aaRateEl.textContent = "AA --";
+      aaDetail.textContent = unspentText;
       detail.textContent = d.ready ? "No XP gained in this window yet." : "";
       document.getElementById("xp-sessions-wrap").style.display = "none";
       return;
@@ -522,9 +532,15 @@ imported log -- see <a href="/encounters">Encounters</a>.</p>
       ? `Level ${lv.level} + ${lv.at_least ? "≥" : "~"}${lv.progress_pct.toFixed(1)}%` +
         (lv.eta_s != null ? ` · next level in ~${fmtDur(lv.eta_s)}` : "")
       : "Level -- (no ding in this window)";
+    aaRateEl.textContent = c ? `AA ${fmtAaRate(c.aa_per_hour)}` : "AA --";
+    aaDetail.textContent = [
+      c ? `last 1h ${fmtAaRate(d.rolling["aa_1h"])}` : "",
+      c ? `${c.aa} this session` + (c.aa ? ` (one per ~${fmtDur(c.duration_s / c.aa)})` : "") : "",
+      unspentText,
+    ].filter(Boolean).join(" · ");
     detail.textContent = c
-      ? `This session: ${c.pct.toFixed(2)}% in ${fmtDur(c.duration_s)} -- ${c.gains} gains, ` +
-        `avg ${c.avg_pct.toFixed(2)}%` + (c.dings.length ? ` -- dinged ${c.dings.join(", ")}` : "") +
+      ? `This session: ${c.pct.toFixed(2)}% in ${fmtDur(c.duration_s)} -- ${c.gains} gains` +
+        (c.avg_pct == null ? "" : `, avg ${c.avg_pct.toFixed(2)}%`) + (c.dings.length ? ` -- dinged ${c.dings.join(", ")}` : "") +
         (c.zone ? ` -- ${c.zone}` : "")
       : `Last session ended ${d.sessions[0].end}.`;
     const body = document.getElementById("xp-sessions-body");
@@ -533,8 +549,9 @@ imported log -- see <a href="/encounters">Encounters</a>.</p>
       const tr = document.createElement("tr");
       if (x.current) tr.style.fontWeight = "700";
       tr.innerHTML = `<td>${esc(x.start)}</td><td>${esc(x.zone || "")}</td><td>${fmtDur(x.duration_s)}</td>` +
-        `<td>${x.pct.toFixed(2)}%</td><td>${fmtRate(x.pct_per_hour)}</td><td>${x.gains}</td>` +
-        `<td>${x.avg_pct.toFixed(2)}%</td><td>${x.dings.join(", ")}</td><td>${x.unquantified || ""}</td>`;
+        `<td>${x.pct.toFixed(2)}%</td><td>${fmtRate(x.pct_per_hour)}</td>` +
+        `<td>${x.aa || ""}</td><td>${x.aa ? fmtAaRate(x.aa_per_hour) : ""}</td><td>${x.gains}</td>` +
+        `<td>${x.avg_pct == null ? "--" : x.avg_pct.toFixed(2) + "%"}</td><td>${x.dings.join(", ")}</td><td>${x.unquantified || ""}</td>`;
       body.appendChild(tr);
     }
     document.getElementById("xp-sessions-wrap").style.display = "";

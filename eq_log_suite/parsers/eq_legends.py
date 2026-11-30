@@ -579,6 +579,26 @@ def h_exp(m):
     )
 
 
+def h_aa_point(m):
+    # amount = points gained, total = unspent points after the gain.
+    return ParsedEvent(
+        ts=None, raw_line=None, event_type="aa_point",
+        source_name="You", source_type="you",
+        target_name=None, target_type=None,
+        verb=None, amount=int(m.group("gained") or 1), outcome=None,
+        extra={"total": int(m.group("total"))},
+    )
+
+
+def h_aa_spent(m):
+    return ParsedEvent(
+        ts=None, raw_line=None, event_type="aa_spent",
+        source_name="You", source_type="you",
+        target_name=m.group("ability"), target_type="ability",
+        verb=None, amount=int(m.group("cost")), outcome=None,
+    )
+
+
 def h_level_up(m):
     return ParsedEvent(
         ts=None, raw_line=None, event_type="level_up",
@@ -1070,6 +1090,18 @@ class EQLegendsParser(GameParser):
         ), h_exp),
         (re.compile(r"^You gained reward experience from the (?P<crawl>Dungeon Crawl)!$"), h_exp),
         (re.compile(r"^You have gained a level! Welcome to level (?P<level>\d+)!$"), h_level_up),
+        # AA lines, every form in real logs (2026-11-30): "You have gained an
+        # ability point!  You now have 3 ability points." (point/points), the
+        # crawl's "You have gained 2 ability point(s)!  You now have 7 ability
+        # point(s).", and spending: 'You have gained the ability "Steadfast
+        # Will" at a cost of 2 ability points.' / "You have improved
+        # Steadfast Will 3 at a cost of 3 ability points."
+        (re.compile(
+            r"^You have gained (?:an|(?P<gained>\d+)) ability point(?:s|\(s\))?!\s+"
+            r"You now have (?P<total>\d+) ability point(?:s|\(s\))?\.$"
+        ), h_aa_point),
+        (re.compile(r'^You have gained the ability "(?P<ability>.+)" at a cost of (?P<cost>\d+) ability points?\.$'), h_aa_spent),
+        (re.compile(r"^You have improved (?P<ability>.+) at a cost of (?P<cost>\d+) ability points?\.$"), h_aa_spent),
 
         (re.compile(r"^You receive (?P<text>.+) from the corpse\.$"), h_currency),
 
