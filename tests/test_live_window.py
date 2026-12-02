@@ -111,10 +111,11 @@ def test_load_window_append_shrink_replace():
     assert _count()[0] == 1  # the completed line is an old timestamp but was written after "now": still read
     # (it isn't a melee line, so no event -- but it must not break anything)
 
-    # log moved away and a fresh empty one started at the same path: reload,
-    # not a seek past the end of the new file
+    # log moved away (to another folder) and a fresh empty one started at
+    # the same path: reload, not a seek past the end of the new file
     lw.select(str(log), "24h")
-    log.rename(LOGS / "eqlog_Tester_testserver.txt.archived")
+    (TMP / "Logs_old").mkdir(exist_ok=True)
+    log.rename(TMP / "Logs_old" / log.name)
     write_log(log, datetime.now() - timedelta(seconds=30), [0, 1, 2])
     lw.connection().close()
     n, lo, hi = _count()
@@ -126,6 +127,65 @@ def test_load_window_append_shrink_replace():
     lw.connection().close()
     n, lo, hi = _count()
     assert n == 1 and lo == 7, (n, lo, hi)
+
+
+def test_rotate_keeps_window_and_misses_nothing():
+    log = LOGS / "eqlog_Rotator_testserver.txt"
+    base = datetime.now() - timedelta(minutes=10)
+    write_log(log, base, [0, 1, 2])
+    lw.select(str(log), "24h")
+    gen = lw.generation()
+    # written after the window last caught up, before the rename: must
+    # still be read (from the renamed file)
+    with open(log, "ab") as f:
+        f.write(melee(base + timedelta(seconds=3), dmg=4))
+    archive = lw.rotate()["archive"]
+    assert Path(archive).name.startswith(log.name + ".") and log.stat().st_size == 0
+    assert _count() == (4, 1, 4), _count()
+    # the game keeps writing to the (new) log
+    with open(log, "ab") as f:
+        f.write(melee(base + timedelta(seconds=4), dmg=5))
+    lw.connection().close()
+    assert _count() == (5, 1, 5), _count()
+    assert lw.generation() == gen  # same load: pages polling by id carry on
+
+    # a rotation done by someone else (the tailer's schedule, by hand), with
+    # a line left unread in the old file: same thing
+    with open(log, "ab") as f:
+        f.write(melee(base + timedelta(seconds=5), dmg=6))
+    os.rename(log, str(log) + ".20991201-090000")
+    write_log(log, base, [6])
+    lw.connection().close()
+    assert _count() == (7, 1, 7), _count()
+
+    # rotated twice before the window looked again: the archive in between
+    # is read too, in order
+    with open(log, "ab") as f:
+        f.write(melee(base + timedelta(seconds=7), dmg=8))
+    os.rename(log, str(log) + ".20991201-090100")
+    write_log(log, base, [8])
+    os.rename(log, str(log) + ".20991201-090100-2")
+    write_log(log, base, [9])
+    lw.connection().close()
+    assert _count() == (10, 1, 10), _count()
+
+    # twice in the same second never overwrites an archive (the hand-named
+    # 2099 archives above would sort after today's -- out of the way)
+    for p in LOGS.glob(log.name + ".2099*"):
+        p.unlink()
+    a1 = lw.rotate()["archive"]
+    with open(log, "ab") as f:
+        f.write(melee(base + timedelta(seconds=10), dmg=11))
+    a2 = lw.rotate()["archive"]
+    assert a1 != a2 and os.path.getsize(a1) and os.path.getsize(a2)
+    assert _count() == (11, 1, 11), _count()
+
+    # nothing to rotate
+    try:
+        lw.rotate()
+        raise AssertionError("rotating an empty log should refuse")
+    except ValueError:
+        pass
 
 
 def test_pick_before_first_page_load_sticks():

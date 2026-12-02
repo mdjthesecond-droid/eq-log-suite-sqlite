@@ -38,7 +38,7 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from eq_log_suite import db, ingest, sqlite_compat
+from eq_log_suite import db, ingest, rotation, sqlite_compat
 from eq_log_suite.importer import GAME_NAMES, guess_character_from_filename, guess_server_from_filename
 from eq_log_suite.parsers.registry import game_for_log, get_parser
 
@@ -310,22 +310,81 @@ def refresh() -> dict:
         except OSError:
             return {**meta, "missing": True}
         cutoff = datetime.fromisoformat(meta["cutoff"]) if meta.get("cutoff") else None
-        if not same_file or size < meta["loaded_offset"]:
+        while not same_file:
+            # Rotated (renamed aside, fresh file started): finish the old
+            # file, then carry on in the next one -- the window keeps
+            # everything it had, and the generation stays the same.
+            archive = rotation.rotated_copy(path, meta["file_id"])
+            if archive is None:  # moved elsewhere / deleted: start over
+                return _load(path, meta["window"], cutoff)
+            meta = _catch_up(meta, archive)
+            nxt = rotation.next_file(path, meta["file_id"])
+            if nxt is None:  # rotated copy vanished mid-way
+                return _load(path, meta["window"], cutoff)
+            meta = _continue_in(nxt)
+            same_file = nxt == path
+        if meta["file_id"] != _file_id(path):  # replaced again while catching up
+            return refresh()
+        size = os.path.getsize(path)
+        if size < meta["loaded_offset"]:
             return _load(path, meta["window"], cutoff)
         if size == meta["loaded_offset"]:
             return meta
-        ident = {"game_id": None, "character_id": meta["character_id"], "log_source_id": None}
-        ident.update(_identity(path))
-        parser = _parser_for(path, meta["game_code"])
-        raw = _raw()
-        try:
-            with open(path, "rb") as f:
-                offset, line_no, _ = _parse_into(raw, f, meta["loaded_offset"], size, meta["line_no"], parser, ident)
-            _set_meta(raw, loaded_offset=offset, line_no=line_no)
-            raw.commit()
-            return _meta(raw)
-        finally:
-            raw.close()
+        return _catch_up(meta, path)
+
+
+def _catch_up(meta: dict, path: str) -> dict:
+    """Parses what's past the window's loaded offset in `path` (the window's
+    log, or its rotated copy) into the window."""
+    log_path = meta["path"]
+    ident = {"game_id": None, "character_id": meta["character_id"], "log_source_id": None}
+    ident.update(_identity(log_path))
+    parser = _parser_for(log_path, meta["game_code"])
+    raw = _raw()
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            offset, line_no, _ = _parse_into(raw, f, meta["loaded_offset"], size, meta["line_no"], parser, ident)
+        _set_meta(raw, loaded_offset=offset, line_no=line_no)
+        raw.commit()
+        return _meta(raw)
+    finally:
+        raw.close()
+
+
+def _continue_in(path: str) -> dict:
+    """Points the window at the (new) file now at `path`, from its start."""
+    raw = _raw()
+    try:
+        _set_meta(raw, file_id=_file_id(path), loaded_offset=0, line_no=0)
+        raw.commit()
+        return _meta(raw)
+    finally:
+        raw.close()
+
+
+def rotate() -> dict:
+    """The Live page's "Rotate log": mv <log> <log>.<date>; touch <log>.
+    Lossless for everything reading it -- the window (refresh above) and
+    the tailer both finish the renamed file before moving to the new one.
+    Returns {"archive": path} or raises ValueError."""
+    with _lock:
+        meta = refresh()
+        if not meta or meta.get("missing"):
+            raise ValueError("No log loaded -- nothing to rotate.")
+        path = meta["path"]
+        if os.path.getsize(path) == 0:
+            raise ValueError(f"{Path(path).name} is already empty -- nothing to rotate.")
+        archive = rotation.rotate_log_file(path)
+        refresh()  # finish the archive, continue in the new file
+    kb = db.get_connection()
+    try:
+        with kb.cursor() as cur:
+            cur.execute("UPDATE log_sources SET last_rotated_at=UTC_TIMESTAMP() WHERE file_path=%s", (path,))
+        kb.commit()
+    finally:
+        kb.close()
+    return {"archive": archive}
 
 
 def _record(path: str, game_code: str, character: str | None, server: str | None):

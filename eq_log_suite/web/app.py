@@ -3352,6 +3352,19 @@ def live_window_select(
     return RedirectResponse(path, status_code=303)
 
 
+@app.post("/live-window/rotate")
+def live_window_rotate(next: str = Form("/live")):
+    """mv <log> <log>.<date>; touch <log> -- see live_window.rotate. The
+    window keeps what it has and the tailer keeps recording; neither misses
+    a line across the switch."""
+    target = _safe_next(next).split("?", 1)[0]
+    try:
+        result = live_window.rotate()
+    except (ValueError, OSError) as e:
+        return RedirectResponse(f"{target}?picker_error={quote(str(e))}", status_code=303)
+    return RedirectResponse(f"{target}?rotated={quote(Path(result['archive']).name)}", status_code=303)
+
+
 @app.post("/live-window/log-folder")
 def live_window_log_folder(dir: str = Form(...), game: str = Form(...), next: str = Form("/encounters")):
     """Browse's "use this folder as my log folder" -- what the picker's
@@ -3406,6 +3419,7 @@ def live(request: Request):
     return templates.TemplateResponse(request, "live.html", {
         "start_id": max_id, "current_zone": current_zone, "ready": bool(window) and not window.get("missing"),
         "generation": window.get("generation") if window else None, "picker": _picker_context(request),
+        "rotated": request.query_params.get("rotated", ""),
     })
 
 

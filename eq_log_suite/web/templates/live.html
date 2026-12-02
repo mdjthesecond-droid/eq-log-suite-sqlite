@@ -3,6 +3,14 @@
 {% block content %}
 <h1>Live</h1>
 {% include "_live_picker.html" %}
+{% if ready %}
+<form method="post" action="/live-window/rotate" style="margin:0.3rem 0 0.6rem;"
+      onsubmit="return confirm('Rotate the log? It is renamed to <name>.<date> and a fresh empty log started; this page and the recording carry on without missing a line.');">
+  <input type="hidden" name="next" value="/live">
+  <button type="submit" title="mv log log.&lt;date&gt;; touch log">Rotate log</button>
+  {% if rotated %}<span style="opacity:0.8;">Rotated -- the old log is now <code>{{ rotated }}</code>.</span>{% endif %}
+</form>
+{% endif %}
 {% if not ready %}<p style="opacity:0.8;">Select a log above to watch it live.</p>{% endif %}
 
 <div id="zone-box" style="padding:0.5rem 1rem; border:1px solid var(--border); border-radius:6px; margin-bottom:0.6rem; font-size:1.1rem;">

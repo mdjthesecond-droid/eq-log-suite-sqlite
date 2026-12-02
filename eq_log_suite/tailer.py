@@ -16,7 +16,6 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from eq_log_suite import coverage, db, facts, ingest
 from eq_log_suite.alerts import AlertEngine
@@ -61,7 +60,7 @@ def _replaced(path, f) -> bool:
 # ticks), and catching up immediately on startup if the tailer was off when
 # the boundary passed -- whether that was five minutes ago or two weeks ago
 # (e.g. back from vacation) -- instead of waiting for the next one.
-ROTATION_TZ = ZoneInfo("America/New_York")
+from eq_log_suite.rotation import ROTATION_TZ, next_file, rotate_log_file  # noqa: E402
 ROTATION_SETTINGS_REFRESH_SECONDS = 15  # how often each tail task re-reads its game's policy
 
 
@@ -117,16 +116,9 @@ def _rotation_due(settings: dict, wall_now: datetime, last_rotated_at: datetime 
     return False  # mode == "manual" (or an unconfigured mode field): no automatic schedule
 
 
-def _rotate_log_file(path: str) -> int:
-    """Renames the current log file aside with a timestamp suffix, then
-    immediately creates an empty file at the original path -- back to back,
-    no I/O in between, to keep the window where the path doesn't exist as
-    close to zero as possible. Returns the new byte offset (always 0)."""
-    archive_path = f"{path}.{datetime.now(ROTATION_TZ):%Y%m%d-%H%M%S}"
-    os.rename(path, archive_path)
-    open(path, "wb").close()
-    print(f"[tailer] rotated {path} -> {archive_path}")
-    return 0
+def _unread(f) -> bool:
+    """True if the open file has bytes past the current position."""
+    return os.fstat(f.fileno()).st_size > f.tell()
 
 # DPS meter tuning: how it decides combat has ended (freeze, don't reset to
 # zero) vs. is still ongoing between hits, and how often it re-broadcasts a
@@ -431,24 +423,21 @@ async def tail_log_source(conn, log_source, broadcaster: OverlayBroadcaster):
             wall_now = datetime.now(ROTATION_TZ)
             current_size = os.fstat(f.fileno()).st_size if rotation_settings.get("mode") == "size" else 0
             if now >= rotation_retry_at and _rotation_due(rotation_settings, wall_now, last_rotated_at, current_size):
-                pos = f.tell()
-                f.close()
+                # Rename only; the handle stays open on the renamed file, so
+                # whatever's still unread in it gets read first, and the
+                # _replaced check below then moves on to the new file.
                 try:
-                    offset = _rotate_log_file(path)
+                    rotate_log_file(path)
                 except OSError as e:
                     # e.g. Windows refuses to rename a file another program
                     # (the game) has open. Carry on following it; try again
                     # in ten minutes.
                     print(f"[tailer] couldn't rotate {path} ({e}) -- will retry in 10 minutes")
-                    f = open(path, "rb")
-                    f.seek(pos)
                     rotation_retry_at = now + 600
                     continue
-                f = open(path, "rb")
                 last_rotated_at = wall_now
-                db.mark_log_source_rotated(conn, log_source_id, offset)
-                recorder = coverage.Recorder(conn, character_id, log_source_id, continuing=False)
-                fingerprint_pending = True
+                db.mark_log_source_rotated(conn, log_source_id, f.tell())
+                last_identity_check = 0.0  # switch as soon as the old file's finished
 
             mob_damage.prune(now)
 
@@ -477,13 +466,22 @@ async def tail_log_source(conn, log_source, broadcaster: OverlayBroadcaster):
                 f.seek(pos_before)
                 if now - last_identity_check >= FILE_IDENTITY_CHECK_SECONDS:
                     last_identity_check = now
-                    if _replaced(path, f):
+                    if _replaced(path, f) and not _unread(f):
                         # The log was moved/deleted and a new file started at
                         # the same path -- we'd otherwise keep reading the old
                         # (unlinked) file forever and never see the new one.
-                        print(f"[tailer] {path} was replaced by a new file -- reading it from the start")
+                        # Only once the old file's read to the end, though:
+                        # a line written just before the rename (after the
+                        # readline above hit EOF) is still in it. If it was
+                        # rotated, and rotated again since, read the archives
+                        # in between first (see rotation.next_file).
+                        cur = os.fstat(f.fileno())
+                        nxt = next_file(path, (cur.st_dev, cur.st_ino)) or path
+                        print(f"[tailer] {path} was replaced by a new file -- reading "
+                              f"{'it' if nxt == path else os.path.basename(nxt)} from the start")
                         f.close()
-                        f = open(path, "rb")
+                        f = open(nxt, "rb")
+                        last_identity_check = 0.0  # an archive's complete: check again as soon as it's read
                         offset, line_no = 0, 0
                         db.update_log_source_offset(conn, log_source_id, 0)
                         recorder = coverage.Recorder(conn, character_id, log_source_id, continuing=False)
