@@ -403,9 +403,7 @@ imported log -- see <a href="/encounters">Encounters</a>.</p>
     updateMergeBar();
   });
 
-  function fmtTs(iso) {
-    return iso.replace("T", " ");
-  }
+  const fmtTs = window.militaryTime;
 
   async function loadEncounters() {
     const res = await fetch("/api/encounters?limit=40");
@@ -556,7 +554,7 @@ imported log -- see <a href="/encounters">Encounters</a>.</p>
     for (const x of d.sessions) {
       const tr = document.createElement("tr");
       if (x.current) tr.style.fontWeight = "700";
-      tr.innerHTML = `<td>${esc(x.start)}</td><td>${esc(x.zone || "")}</td><td>${fmtDur(x.duration_s)}</td>` +
+      tr.innerHTML = `<td>${esc(militaryTime(x.start))}</td><td>${esc(x.zone || "")}</td><td>${fmtDur(x.duration_s)}</td>` +
         `<td>${x.pct.toFixed(2)}%</td><td>${fmtRate(x.pct_per_hour)}</td>` +
         `<td>${x.aa || ""}</td><td>${x.aa ? fmtAaRate(x.aa_per_hour) : ""}</td><td>${x.gains}</td>` +
         `<td>${x.avg_pct == null ? "--" : x.avg_pct.toFixed(2) + "%"}</td><td>${x.dings.join(", ")}</td><td>${x.unquantified || ""}</td>`;

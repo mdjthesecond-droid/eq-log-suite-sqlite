@@ -23,6 +23,29 @@ app = FastAPI(title="EQ Log Suite")
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
+_TS_TEXT = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?")
+
+
+def military_time(value) -> str:
+    """Display form of a timestamp: 24-hour military time, HHMM with the
+    seconds after a colon -- "2026-11-28 1805:30", or "2026-11-28 1805" when
+    there are no seconds. Takes a datetime or a timestamp string (space or
+    T, any fraction dropped); anything else comes back unchanged. Display
+    only: links, form values and data-* attributes keep the raw value.
+    Mirrored in base.html's militaryTime() for script-built tables."""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, datetime):
+        value = value.isoformat(sep=" ", timespec="seconds")
+    m = _TS_TEXT.match(str(value))
+    if not m:
+        return str(value)
+    date, hh, mm, ss = m.groups()
+    return f"{date} {hh}{mm}" + (f":{ss}" if ss is not None else "")
+
+
+templates.env.filters["mt"] = military_time
+
 # Zone correlation for an event `ev`: the most recent zone_change logged
 # before it. Falls back to zone_start_overrides (a one-time, per-character,
 # user-confirmed answer -- see schema.sql) for the leading gap before a
@@ -3334,14 +3357,37 @@ def _picker_context(request: Request, error: str = "") -> dict:
     }
 
 
+def _picker_datetime(date: str, hhmm: str, which: str, end_of_day: bool) -> datetime | None:
+    date, hhmm = date.strip(), hhmm.strip()
+    if not date:
+        if hhmm:
+            raise ValueError(f"{which} has a time but no date.")
+        return None
+    day = datetime.strptime(date, "%Y-%m-%d")
+    if not hhmm:
+        return day.replace(hour=23, minute=59, second=59) if end_of_day else day
+    m = re.fullmatch(r"([01]?\d|2[0-3]):?([0-5]\d)", hhmm)
+    if not m:
+        raise ValueError(f"{which} time {hhmm!r} isn't a 24-hour HHMM time (e.g. 1830).")
+    # a To time covers its whole minute ("0200" = through 02:00:59)
+    return day.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=59 if end_of_day else 0)
+
+
 @app.post("/live-window/select")
 def live_window_select(
     log_path: str = Form(...), window: str = Form(live_window.DEFAULT_WINDOW), next: str = Form("/encounters"),
     character: str = Form(""), server: str = Form(""),
+    start_date: str = Form(""), start_time: str = Form(""), end_date: str = Form(""), end_time: str = Form(""),
 ):
     target = _safe_next(next)
     try:
-        state = live_window.select(log_path, window, character, server)
+        start_dt = end_dt = None
+        if window == "range":
+            # date pickers + 24-hour HHMM text boxes (a colon is fine too); no From time = start of
+            # that day, no To time = the end of it
+            start_dt = _picker_datetime(start_date, start_time, "From", end_of_day=False)
+            end_dt = _picker_datetime(end_date, end_time, "To", end_of_day=True)
+        state = live_window.select(log_path, window, character, server, start=start_dt, end=end_dt)
         # ...and that's the log the in-app tailer follows from now on.
         tailer_service.get().follow(state["path"])
     except (ValueError, OSError, RuntimeError) as e:

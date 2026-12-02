@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_dt_input.html" import dt_input %}
 {% block title %}Encounters{% endblock %}
 {% block content %}
 <h1>Encounters</h1>
@@ -14,8 +15,8 @@ dummy/gear-testing -- same mob, no death involved -- say <code>Encounter Start</
 <h2>Narrow down</h2>
 <form method="get" action="/encounters">
   <input name="character" placeholder="character" title="defaults to the loaded log's character" value="{{ filters.character }}">
-  <input id="start-ts-input" name="start_ts" type="datetime-local" step="1" title="from (defaults to the window's start)" value="{{ filters.start_ts }}">
-  <input id="end-ts-input" name="end_ts" type="datetime-local" step="1" title="to (blank = up to now)" value="{{ filters.end_ts }}">
+  {{ dt_input("start_ts", filters.start_ts, "from (defaults to the window's start)", id="start-ts-input") }}
+  {{ dt_input("end_ts", filters.end_ts, "to (blank = up to now)", end=True, id="end-ts-input") }}
   <button type="button" id="today-btn" title="fill start/end with today, 00:00 to now">Today</button>
   <input name="npc" placeholder="npc name (optional, e.g. Vox)" value="{{ filters.npc }}">
   <input name="limit" type="number" min="0" max="5000" title="max results (0 = unlimited)" value="{{ filters.limit }}" style="width:90px;">
@@ -66,7 +67,7 @@ dummy/gear-testing -- same mob, no death involved -- say <code>Encounter Start</
           (no mob interaction)
         {%- endif -%}
       </strong>
-      -- {{ e.duration_s }}s -- {{ e.start_ts.replace("T", " ") }}
+      -- {{ e.duration_s }}s -- {{ e.start_ts|mt }}
       | {{ e.character }} ({{ e.game }}) |
       DPS {{ e.dps_out }} | {{ e.damage_out|round|int }} out / {{ e.damage_in|round|int }} in dmg |
       Hit {{ (e.hit_pct ~ '%') if e.hit_pct is not none else '--' }}
@@ -85,15 +86,11 @@ dummy/gear-testing -- same mob, no death involved -- say <code>Encounter Start</
 <script>
   // Fills the date range with today, 00:00 through right now -- so a same-day
   // lookup doesn't require typing both timestamps by hand every time.
-  function pad(n) { return String(n).padStart(2, "0"); }
-  function localDatetimeValue(d) {
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
   document.getElementById("today-btn").addEventListener("click", () => {
     const now = new Date();
     const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    document.getElementById("start-ts-input").value = localDatetimeValue(midnight);
-    document.getElementById("end-ts-input").value = localDatetimeValue(now);
+    setDtInput(document.getElementById("start-ts-input"), midnight);
+    setDtInput(document.getElementById("end-ts-input"), now);
   });
 
   const loadedDetails = new Set();

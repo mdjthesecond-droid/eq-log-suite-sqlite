@@ -154,7 +154,7 @@ for the full dialogue transcript with each NPC).</p>
 <table class="sortable">
   <thead><tr><th>ts</th><th>npc</th><th>item</th></tr></thead>
   <tbody>
-    {% for q in quest_items %}<tr><td>{{ q.ts }}</td><td><a href="/quests/{{ game }}?npc={{ q.npc|urlencode }}">{{ q.npc }}</a></td><td>{{ q.item }}</td></tr>{% endfor %}
+    {% for q in quest_items %}<tr><td>{{ q.ts|mt }}</td><td><a href="/quests/{{ game }}?npc={{ q.npc|urlencode }}">{{ q.npc }}</a></td><td>{{ q.item }}</td></tr>{% endfor %}
   </tbody>
 </table>
 {% else %}<p>None yet.</p>{% endif %}
@@ -167,7 +167,7 @@ via a logged reward.</p>
 <table class="sortable">
   <thead><tr><th>ts</th><th>npc</th><th>items given</th></tr></thead>
   <tbody>
-    {% for t in completed_trades %}<tr><td>{{ t.ts }}</td><td><a href="/quests/{{ game }}?npc={{ t.npc|urlencode }}">{{ t.npc }}</a></td><td>{{ t.items_given|join(', ') }}</td></tr>{% endfor %}
+    {% for t in completed_trades %}<tr><td>{{ t.ts|mt }}</td><td><a href="/quests/{{ game }}?npc={{ t.npc|urlencode }}">{{ t.npc }}</a></td><td>{{ t.items_given|join(', ') }}</td></tr>{% endfor %}
   </tbody>
 </table>
 {% else %}<p>None yet.</p>{% endif %}

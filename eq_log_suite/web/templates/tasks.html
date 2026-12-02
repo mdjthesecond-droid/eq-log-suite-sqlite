@@ -34,7 +34,7 @@ reaching a location, etc.), not a parsing miss.</p>
   <form method="post" action="/zone-start/set" style="display:flex; gap:0.5rem; align-items:center; margin-top:0.5rem;">
     <input type="hidden" name="character_id" value="{{ u.character_id }}">
     <input type="hidden" name="next" value="/tasks/{{ game }}">
-    <span style="min-width:220px;">{{ u.character_name }} <span style="opacity:0.7;">(earliest: {{ u.earliest_ts }})</span></span>
+    <span style="min-width:220px;">{{ u.character_name }} <span style="opacity:0.7;">(earliest: {{ u.earliest_ts|mt }})</span></span>
     <input name="zone" placeholder="actual zone, e.g. The Steamfont Mountains" required style="width:280px;">
     <input name="note" placeholder="note (optional)">
     <button type="submit">Confirm</button>
@@ -55,12 +55,12 @@ reaching a location, etc.), not a parsing miss.</p>
   <tbody>
     {% for r in rows %}
     <tr>
-      <td>{{ r.assigned_at }}</td>
+      <td>{{ r.assigned_at|mt }}</td>
       <td>{{ r.character_name }}</td>
       <td>{{ r.task }}</td>
       <td>{{ r.npc or '' }}</td>
       <td>{{ r.zone or '' }}</td>
-      <td>{{ r.reward_at or '' }}</td>
+      <td>{{ r.reward_at|mt }}</td>
       <td>{% if r.reward_item %}<a href="/loot/{{ game }}?item={{ r.reward_item|urlencode }}">{{ r.reward_item }}</a>{% endif %}</td>
       <td>
         {% if r.updates %}
@@ -68,7 +68,7 @@ reaching a location, etc.), not a parsing miss.</p>
           <summary>{{ r.updates|length }}</summary>
           <ul style="margin:0.3rem 0 0; padding-left:1.2rem;">
             {% for u in r.updates %}
-            <li>{{ u.ts }} -- {% if u.trigger %}{{ u.trigger }}{% else %}<span style="opacity:0.7;">(no matching kill/loot/turn-in)</span>{% endif %}</li>
+            <li>{{ u.ts|mt }} -- {% if u.trigger %}{{ u.trigger }}{% else %}<span style="opacity:0.7;">(no matching kill/loot/turn-in)</span>{% endif %}</li>
             {% endfor %}
           </ul>
         </details>

@@ -62,6 +62,11 @@ def _archives(path: str) -> list[tuple[tuple, str, tuple]]:
     return out
 
 
+def archives(path: str) -> list[str]:
+    """Paths of `path`'s rotated copies in its folder, oldest first."""
+    return [a for _, a, _ in _archives(path)]
+
+
 def rotated_copy(path: str, file_id) -> str | None:
     """The archive of `path` that is the file `file_id` ((dev, ino)), if any."""
     file_id = tuple(file_id)

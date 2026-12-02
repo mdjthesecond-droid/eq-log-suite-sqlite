@@ -6,6 +6,52 @@
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/table.js" defer></script>
   <script>
+    // Timestamps for display: military time, "2026-11-28 1805:30" (HHMM,
+    // seconds after a colon). Same as app.py's military_time / the |mt filter.
+    window.militaryTime = (v) => {
+      if (v === null || v === undefined || v === "") return "";
+      const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(v));
+      return m ? `${m[1]} ${m[2]}${m[3]}${m[4] !== undefined ? ":" + m[4] : ""}` : String(v);
+    };
+    // Date + military-time filter fields (_dt_input.html): on submit, each
+    // date/HHMM pair becomes its hidden ISO value; a bad time stops the
+    // submit. setDtInput() fills one from a Date (the "Today" buttons).
+    window.parseHHMM = (t) => {
+      const m = /^([01]?\d|2[0-3]):?([0-5]\d)(?::?([0-5]\d))?$/.exec(t.trim());
+      return m ? { h: m[1].padStart(2, "0"), m: m[2], s: m[3] } : null;
+    };
+    window.setDtInput = (span, d) => {
+      const p = (n) => String(n).padStart(2, "0");
+      span.querySelector(".dt-date").value = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+      span.querySelector(".dt-time").value = `${p(d.getHours())}${p(d.getMinutes())}`;
+    };
+    document.addEventListener("submit", (e) => {
+      for (const span of e.target.querySelectorAll(".dt-input")) {
+        const date = span.querySelector(".dt-date").value, time = span.querySelector(".dt-time").value.trim();
+        const isEnd = span.dataset.end === "yes";
+        let value = "";
+        if (date) {
+          if (!time) {
+            value = `${date}T${isEnd ? "23:59:59" : "00:00:00"}`;
+          } else {
+            const t = parseHHMM(time);
+            if (!t) {
+              e.preventDefault();
+              alert(`"${time}" isn't a 24-hour HHMM time (e.g. 1830, or 1830:05).`);
+              span.querySelector(".dt-time").focus();
+              return;
+            }
+            value = `${date}T${t.h}:${t.m}:${t.s !== undefined ? t.s : (isEnd ? "59" : "00")}`;
+          }
+        } else if (time) {
+          e.preventDefault();
+          alert("That time needs a date too.");
+          span.querySelector(".dt-date").focus();
+          return;
+        }
+        span.querySelector(".dt-value").value = value;
+      }
+    }, true);
     // In the app window (eq_log_suite/desktop.py), a page's new tab opens
     // as another app window instead of in the browser.
     // That covers window.open() and <a target="_blank"> links (e.g. "full

@@ -47,7 +47,7 @@ being recorded). To view and follow a log, select it in the picker on <a href="/
         <td><input name="character:{{ l.path }}" value="{{ l.character or '' }}" style="width:110px;"{% if l.identity_known %} readonly title="already recorded as this"{% endif %}></td>
         <td><input name="server:{{ l.path }}" value="{{ l.server or '' }}" style="width:110px;"{% if l.identity_known %} readonly title="already recorded as this"{% endif %}></td>
         <td>{{ (l.size / 1e6)|round(1) }} MB</td>
-        <td>{{ l.mtime.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td>{{ l.mtime|mt }}</td>
         <td>{% if live %}recording live{% elif l.recorded %}recorded (adds only what's new){% else %}not recorded{% endif %}</td>
       </tr>
       {% endfor %}
@@ -124,7 +124,7 @@ change, or to set a season aside. Archives are listed here wherever they're save
   <tbody>
     {% for a in archives %}
     <tr>
-      <td>{{ a.made_at }}</td>
+      <td>{{ a.made_at|mt }}</td>
       <td>{{ a.name }}</td>
       <td>{{ a.note or '' }}</td>
       <td>{{ a.info.first_line or '' }}</td>

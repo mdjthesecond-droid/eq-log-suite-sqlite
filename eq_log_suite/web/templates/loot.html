@@ -27,7 +27,7 @@ tiers).</p>
   <form method="post" action="/zone-start/set" style="display:flex; gap:0.5rem; align-items:center; margin-top:0.5rem;">
     <input type="hidden" name="character_id" value="{{ u.character_id }}">
     <input type="hidden" name="next" value="/loot/{{ game }}">
-    <span style="min-width:220px;">{{ u.character_name }} <span style="opacity:0.7;">(earliest: {{ u.earliest_ts }})</span></span>
+    <span style="min-width:220px;">{{ u.character_name }} <span style="opacity:0.7;">(earliest: {{ u.earliest_ts|mt }})</span></span>
     <input name="zone" placeholder="actual zone, e.g. The Steamfont Mountains" required style="width:280px;">
     <input name="note" placeholder="note (optional)">
     <button type="submit">Confirm</button>

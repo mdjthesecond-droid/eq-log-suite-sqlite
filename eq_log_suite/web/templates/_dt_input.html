@@ -1,0 +1,15 @@
+{# A date + 24-hour military time filter field: a date picker and an HHMM
+   text box (HHMM:SS also taken), feeding a hidden input `name` with the
+   same ISO value the server always got ("2026-11-30T18:00:00").
+   Browsers' own time pickers show AM/PM on a US locale, hence the text box.
+   Blank time = 0000 (or the end of that day for a To field); a To time
+   without seconds covers its whole minute -- same as the Live picker.
+   Combined on submit by base.html's dt-input script. #}
+{% macro dt_input(name, value, title, end=False, id="") %}
+<span class="dt-input" data-end="{{ 'yes' if end else '' }}"{% if id %} id="{{ id }}"{% endif %}>
+  <input type="date" class="dt-date" title="{{ title }}" value="{{ value[:10] if value else '' }}">
+  <input class="dt-time" size="7" maxlength="8" placeholder="HHMM" title="{{ title }} -- 24-hour HHMM (or HHMM:SS)"
+         value="{{ (value|mt)[11:] if value else '' }}">
+  <input type="hidden" name="{{ name }}" class="dt-value" value="{{ value or '' }}">
+</span>
+{% endmacro %}

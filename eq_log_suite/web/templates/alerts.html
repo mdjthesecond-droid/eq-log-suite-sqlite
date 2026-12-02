@@ -133,7 +133,7 @@ one below so several rules can share a box; unassigned rules still get their own
   <thead><tr><th>ts</th><th>rule</th><th>matched_text</th></tr></thead>
   <tbody>
     {% for l in log %}
-    <tr><td>{{ l.ts }}</td><td>{{ l.rule_name }}</td><td>{{ l.matched_text }}</td></tr>
+    <tr><td>{{ l.ts|mt }}</td><td>{{ l.rule_name }}</td><td>{{ l.matched_text }}</td></tr>
     {% endfor %}
   </tbody>
 </table>

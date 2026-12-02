@@ -35,8 +35,8 @@ it stays in the picker's list.</p>
       <td><input name="character" size="12" value="{{ l.character or '' }}" {% if l.identity_known %}readonly title="already recorded as this character"{% endif %}></td>
       <td><input name="server" size="12" value="{{ l.server or '' }}" {% if l.identity_known %}readonly{% endif %}></td>
       <td>{{ '{:,.1f}'.format(l.size / 1048576) }} MB</td>
-      <td>{{ l.mtime.strftime('%a %b %d %Y %H:%M') }}</td>
-      <td><select name="window">{% for key, label in windows.items() %}<option value="{{ key }}" {% if key == window %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></td>
+      <td>{{ l.mtime.strftime('%a %b %d %Y %H%M') }}</td>
+      <td><select name="window">{% for key, label in windows.items() if key != 'range' %}<option value="{{ key }}" {% if key == window %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></td>
       <td><button type="submit">Open</button></td>
     </form></tr>
     {% endfor %}

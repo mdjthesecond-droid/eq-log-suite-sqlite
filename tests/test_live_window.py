@@ -21,6 +21,7 @@ from eq_log_suite import ingest, live_window as lw  # noqa: E402
 from eq_log_suite.parsers.eq_legends import EQLegendsParser  # noqa: E402
 
 FMT = "%a %b %d %H:%M:%S %Y"
+EPOCH = datetime(2000, 1, 1)  # a From / To range from here = the whole file
 parse_ts = EQLegendsParser.parse_timestamp
 
 
@@ -93,7 +94,7 @@ def test_load_window_append_shrink_replace():
     assert n == 24 and lo == 100 - 24 and hi == 99, (n, lo, hi)   # hours -24 .. -1 only
     assert st["window"] == "24h"
 
-    st = lw.select(str(log), "all")
+    st = lw.select(str(log), "range", start=EPOCH)
     assert _count()[0] == 48
 
     # "now": loads nothing that's already there...
@@ -186,16 +187,101 @@ def test_rotate_keeps_window_and_misses_nothing():
         raise AssertionError("rotating an empty log should refuse")
     except ValueError:
         pass
+    assert lw.state()["archives"][-2:] == [Path(a1).name, Path(a2).name]
+
+
+def test_load_spans_rotated_archives():
+    log = LOGS / "eqlog_Spanner_testserver.txt"
+    now = datetime.now().replace(microsecond=0)
+    # three files: 30h ago, 10h ago (rotated twice), and the current log
+    write_log(str(log) + ".20991201-000000", now - timedelta(hours=30), [0, 1])
+    write_log(str(log) + ".20991201-000000-2", now - timedelta(hours=10), [0, 1, 2])
+    write_log(log, now - timedelta(hours=1), [0, 1, 2, 3])
+    for name, hours in ((".20991201-000000", 30), (".20991201-000000-2", 10)):
+        t = (now - timedelta(hours=hours) + timedelta(seconds=5)).timestamp()
+        os.utime(str(log) + name, (t, t))    # last written when its last line was
+
+    lw.select(str(log), "range", start=EPOCH)
+    assert _count()[0] == 9
+    assert lw.state()["archives"] == [log.name + ".20991201-000000", log.name + ".20991201-000000-2"]
+
+    lw.select(str(log), "24h")   # the 30h-old archive is skipped, the 10h one read
+    assert _count()[0] == 7
+    assert lw.state()["archives"] == [log.name + ".20991201-000000-2"]
+
+    lw.select(str(log), "now")   # none of it
+    assert _count()[0] == 0 and lw.state()["archives"] == []
+
+    # ...and the window still follows the log afterwards
+    lw.select(str(log), "24h")
+    with open(log, "ab") as f:
+        f.write(melee(now, dmg=99))
+    lw.connection().close()
+    assert _count()[0] == 8 and _count()[2] == 99
+
+
+def test_from_to_range():
+    log = LOGS / "eqlog_Ranger_testserver.txt"
+    day = datetime(2026, 11, 28, 18, 0, 0)
+    # an archive covering 18:00-18:09 and the current log 18:10-18:19, a line a minute
+    with open(str(log) + ".20991201-000000", "wb") as f:
+        for m in range(10):
+            f.write(melee(day + timedelta(minutes=m), dmg=m))
+    with open(log, "wb") as f:
+        for m in range(10, 20):
+            f.write(melee(day + timedelta(minutes=m), dmg=m))
+    t = (day + timedelta(minutes=9, seconds=1)).timestamp()
+    os.utime(str(log) + ".20991201-000000", (t, t))
+
+    # spans the rotation; To is inclusive of its own second
+    lw.select(str(log), "range", start=day + timedelta(minutes=5), end=day + timedelta(minutes=14))
+    assert _count() == (10, 5, 14), _count()
+    st = lw.state()
+    assert st["archives"] == [log.name + ".20991201-000000"] and st["window_label"] == "Sat Nov 28 1805 to Sat Nov 28 1814"
+    # a fixed stretch: lines written later aren't added
+    with open(log, "ab") as f:
+        f.write(melee(day + timedelta(minutes=12, seconds=30), dmg=99))
+    lw.connection().close()
+    assert _count()[0] == 10
+
+    # entirely inside the archive: the current log adds nothing
+    lw.select(str(log), "range", start=day, end=day + timedelta(minutes=3))
+    assert _count() == (4, 0, 3), _count()
+
+    # no To: from then on, followed
+    lw.select(str(log), "range", start=day + timedelta(minutes=18))
+    n = _count()[0]
+    assert lw.state()["window_label"] == "from Sat Nov 28 1818 on"
+    with open(log, "ab") as f:
+        f.write(melee(datetime.now(), dmg=500))
+    lw.connection().close()
+    assert _count()[0] == n + 1
+
+    # a To that hasn't happened yet means the same
+    lw.select(str(log), "range", start=day + timedelta(minutes=18), end=datetime.now() + timedelta(hours=1))
+    assert lw.state().get("until") is None
+
+    for bad in (dict(), dict(start=day, end=day)):
+        try:
+            lw.select(str(log), "range", **bad)
+            raise AssertionError(f"should refuse {bad}")
+        except ValueError:
+            pass
+    try:
+        lw.select(str(log), "all")
+        raise AssertionError("All time is gone")
+    except ValueError:
+        pass
 
 
 def test_pick_before_first_page_load_sticks():
-    # Real bug, found loading a real log: picking "all" as the very first
+    # Real bug, found loading a real log: picking "all" (now a From/To range) as the very first
     # thing in a fresh process, then loading a page, reset it to 24h.
     log = LOGS / "eqlog_Tester_testserver.txt"
     lw._started = False
-    lw.select(str(log), "all")
+    lw.select(str(log), "range", start=EPOCH)
     st = lw.state()
-    assert st["window"] == "all", st["window"]
+    assert st["window"] == "range", st["window"]
 
 
 def test_launch_starts_empty_last_log_only_preselected():
@@ -240,11 +326,11 @@ def test_selecting_records_into_database_once():
     write_log(log, base, range(50))
     lw.select(str(log), "24h")
     assert _kb_lines(log) == 50
-    lw.select(str(log), "all")                   # same file again: nothing new
+    lw.select(str(log), "range", start=EPOCH)                   # same file again: nothing new
     assert _kb_lines(log) == 50
     copy = LOGS / "eqlog_Recorder_testserver.txt.archived"
     copy.write_bytes(log.read_bytes())
-    lw.select(str(copy), "all")                  # a copy under another name: nothing new
+    lw.select(str(copy), "range", start=EPOCH)                  # a copy under another name: nothing new
     assert _kb_lines(log) == 50
     with open(log, "ab") as f:                   # the game kept writing
         for i in range(50, 60):
@@ -267,14 +353,14 @@ def test_oddly_named_copy_with_confirmed_character_adds_nothing():
     odd = TMP / "friday raid.txt"                # name says nothing about whose it is
     odd.write_bytes(log.read_bytes())
     try:
-        lw.select(str(odd), "all")               # no name to guess from -> must ask
+        lw.select(str(odd), "range", start=EPOCH)               # no name to guess from -> must ask
         raise AssertionError("expected a request for the character name")
     except ValueError as e:
         assert "character" in str(e)
-    lw.select(str(odd), "all", character="Recorder", server="testserver")
+    lw.select(str(odd), "range", start=EPOCH, character="Recorder", server="testserver")
     assert _kb_lines(log) == before              # confirmed identity -> recognized as already recorded
     try:
-        lw.select(str(odd), "all", character="Someone", server="else")
+        lw.select(str(odd), "range", start=EPOCH, character="Someone", server="else")
         raise AssertionError("expected refusal to re-assign")
     except ValueError as e:
         assert "already recorded as Recorder" in str(e)
@@ -292,12 +378,12 @@ def test_recorded_log_keeps_its_game_when_sniffing_would_flip():
     log = d / "eqlog_Tasker_qeynos.txt"
     base = datetime.now() - timedelta(hours=1)
     log.write_bytes(line(base, "You have entered Kerra Isle."))
-    lw.select(str(log), "all")
+    lw.select(str(log), "range", start=EPOCH)
     with open(log, "ab") as f:
         for i in range(3):
             f.write(line(base + timedelta(seconds=10 + i), "You have successfully been granted your reward for: Level 50"))
     assert detect_parser(str(log)).game_code == "eq"     # sniffing alone gets it wrong now
-    lw.select(str(log), "all")
+    lw.select(str(log), "range", start=EPOCH)
     conn = lw.db.get_connection()
     try:
         with conn.cursor() as cur:
@@ -325,7 +411,7 @@ def test_lists_rotated_and_recent():
     rotated.write_bytes(melee(datetime(2026, 11, 1, 9)))
     elsewhere = TMP / "eqlog_Friend_otherserver.txt"
     elsewhere.write_bytes(melee(datetime(2026, 11, 2, 9)))
-    lw.select(str(elsewhere), "all")
+    lw.select(str(elsewhere), "range", start=EPOCH)
     names = {l["name"]: l for l in lw.list_logs()}
     assert rotated.name in names and names[rotated.name]["server"] == "testserver"
     assert elsewhere.name in names and not names[elsewhere.name]["in_default_folder"]

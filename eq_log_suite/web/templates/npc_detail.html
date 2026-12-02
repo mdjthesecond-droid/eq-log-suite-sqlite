@@ -116,8 +116,8 @@ single hit in your log (on anyone).</p>
 best-effort heuristic (first contact vs. most recent reward or completed trade), not guaranteed
 quest tracking.</p>
 <p>
-  {% if quest_begun_at %}<strong>First contact:</strong> {{ quest_begun_at }}{% endif %}
-  {% if quest_ended_at %} &middot; <strong>Last reward:</strong> {{ quest_ended_at }}{% endif %}
+  {% if quest_begun_at %}<strong>First contact:</strong> {{ quest_begun_at|mt }}{% endif %}
+  {% if quest_ended_at %} &middot; <strong>Last reward:</strong> {{ quest_ended_at|mt }}{% endif %}
   {% if not quest_begun_at and not quest_ended_at %}No dialogue or rewards recorded yet.{% endif %}
 </p>
 
@@ -129,7 +129,7 @@ quest tracking.</p>
   <tbody>
     {% for r in dialogue %}
     <tr>
-      <td>{{ r.ts }}</td>
+      <td>{{ r.ts|mt }}</td>
       <td>{{ r.character_name }}</td>
       <td>{{ r.zone or '' }}</td>
       <td>

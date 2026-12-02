@@ -10,7 +10,7 @@
       {% endif %}
       {% for l in picker.logs %}
       <option value="{{ l.path }}" data-character="{{ l.character or '' }}" data-server="{{ l.server or '' }}" {% if (st and l.path == st.path) or (not st and l.path == picker.last) %}selected{% endif %}>
-        {{ l.name }} -- {{ l.mtime.strftime('%a %b %d %H:%M') }}{% if not l.in_default_folder %} (elsewhere){% endif %}
+        {{ l.name }} -- {{ l.mtime.strftime('%a %b %d %H%M') }}{% if not l.in_default_folder %} (elsewhere){% endif %}
       </option>
       {% endfor %}
       {% if not picker.logs and not (st and st.path) %}
@@ -24,12 +24,22 @@
   <label>Server <input name="server" class="live-picker-server" size="12" value="{{ st.server if st else '' }}"></label>
   <a href="/live-window/browse?next={{ picker.next|urlencode }}">Browse&hellip;</a>
   <label>Window
-    <select name="window">
+    <select name="window" class="live-picker-window">
       {% for key, label in picker.windows.items() %}
       <option value="{{ key }}" {% if (st and st.window == key) or (not st and key == picker.default_window) %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
   </label>
+  <span class="live-picker-range">
+    {# date picker + a plain 24-hour HHMM box: browsers show time pickers in AM/PM on a US locale #}
+    {% set from_dt = st.cutoff_dt if st and st.window == 'range' else none %}
+    <label>From <input type="date" name="start_date" value="{{ from_dt.strftime('%Y-%m-%d') if from_dt else '' }}"></label>
+    <input name="start_time" class="live-picker-time" size="5" maxlength="5" placeholder="HHMM" pattern="([01]?[0-9]|2[0-3]):?[0-5][0-9]"
+           title="24-hour time, e.g. 1830 (empty = 0000)" value="{{ from_dt.strftime('%H%M') if from_dt else '' }}">
+    <label title="Leave empty to keep following the log from From on">To <input type="date" name="end_date" value="{{ st.until_dt.strftime('%Y-%m-%d') if st and st.until_dt else '' }}"></label>
+    <input name="end_time" class="live-picker-time" size="5" maxlength="5" placeholder="HHMM" pattern="([01]?[0-9]|2[0-3]):?[0-5][0-9]"
+           title="24-hour time, e.g. 0200 (empty = end of that day)" value="{{ st.until_dt.strftime('%H%M') if st and st.until_dt else '' }}">
+  </span>
   <button type="submit">Load</button>
   <div class="live-picker-status">
     {% if picker.error %}
@@ -52,12 +62,13 @@
       <span class="live-picker-error">{{ st.path }} is gone (moved or deleted) -- pick another log or Browse to it.</span>
     {% else %}
       Viewing <strong>{{ st.character_name or '?' }}{% if st.server %} ({{ st.server }}){% endif %}</strong>
-      &middot; {{ st.file_name }} &middot; {{ st.window_label }}
-      {% if st.cutoff_dt %}(since {{ st.cutoff_dt.strftime('%a %b %d %H:%M') }}){% endif %}
+      &middot; {{ st.file_name }}{% if st.archives %} <span title="{{ st.archives|join(', ') }}">(+ {{ st.archives|length }} rotated)</span>{% endif %} &middot; {{ st.window_label }}
+      {% if st.cutoff_dt and st.window != 'range' %}(since {{ st.cutoff_dt.strftime('%a %b %d %H%M') }}){% endif %}
       &middot; {{ '{:,}'.format(st.event_count) }} event{{ '' if st.event_count == 1 else 's' }}
-      {% if st.last_ts %}&middot; latest {{ st.last_ts[:19] }}{% endif %}
+      {% if st.last_ts %}&middot; latest {{ st.last_ts|mt }}{% endif %}
       &middot; loaded in {{ st.load_seconds }}s
       <br>
+      {% if st.until_dt %}<span>A stretch of the past -- new lines aren't added to this view (they're still recorded).</span><br>{% endif %}
       {% set tl = picker.tailer %}
       {% if tl and tl.following == st.path %}<span class="live-picker-recording">&#9679; Recording new lines from this log</span>
       {% elif tl and tl.error %}<span class="live-picker-error">Not recording: {{ tl.error }}</span>
@@ -78,6 +89,11 @@
       ch.value = o.dataset.character || ""; sv.value = o.dataset.server || ""; };
     sel.addEventListener("change", fill);
     if (!ch.value) fill();
+    // From/To only shown for the From / To window
+    const win = form.querySelector(".live-picker-window"), range = form.querySelector(".live-picker-range");
+    const showRange = () => { range.style.display = win.value === "range" ? "" : "none"; };
+    win.addEventListener("change", showRange);
+    showRange();
   }
 })();
 </script>

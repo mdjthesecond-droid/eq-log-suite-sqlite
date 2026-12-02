@@ -48,7 +48,9 @@ WINDOWS = {
     "24h": "Last 24 hours",
     "3d": "Last 3 days",
     "1w": "Last week",
-    "all": "All time",
+    # From/To fields: a stretch of the past (a fixed snapshot -- nothing
+    # newer is added), or with no To, from then on (followed like the rest).
+    "range": "From / To",
 }
 DEFAULT_WINDOW = "24h"
 _DELTAS = {"12h": timedelta(hours=12), "24h": timedelta(hours=24), "3d": timedelta(days=3), "1w": timedelta(weeks=1)}
@@ -256,29 +258,52 @@ def _insert(raw, rows):
 
 def cutoff_for(window: str, now: datetime | None = None) -> datetime | None:
     now = now or datetime.now()
-    if window == "all":
-        return None
     if window == "now":
         return now
     return now - _DELTAS[window]
 
 
-def _load(path: str, window: str, cutoff: datetime | None) -> dict:
+def _load(path: str, window: str, cutoff: datetime | None, until: datetime | None = None) -> dict:
+    """(Re)loads the window: the log's earlier rotated copies (<log>.<date>
+    in the same folder, oldest first -- see rotation.py) that reach into the
+    window, then the log itself. An archive last written before the cutoff
+    is skipped without being opened, so a short window stays cheap. With
+    `until`, only lines up to and including that time; files that start
+    after it aren't read at all."""
     t0 = time.monotonic()
     ident = _identity(path)
     parser = _parser_for(path, ident["game_code"])
     raw = _raw()
     try:
+        raw.execute("DELETE FROM events")
+        raw.execute("DELETE FROM live_meta")
+        archives = []
+        for archive in rotation.archives(path):
+            try:
+                if cutoff is not None and datetime.fromtimestamp(os.path.getmtime(archive)) < cutoff:
+                    continue
+                with open(archive, "rb") as f:
+                    size = os.fstat(f.fileno()).st_size
+                    offset = 0 if cutoff is None else find_offset(f, size, cutoff, parser.parse_timestamp)
+                    end = _end_offset(f, size, until, parser)
+                    if offset >= end:
+                        continue
+                    _parse_into(raw, f, offset, end, _count_lines_before(f, offset), parser, ident)
+            except OSError:
+                continue  # rotated away / unreadable since it was listed: nothing to add
+            archives.append(Path(archive).name)
         with open(path, "rb") as f:
-            size = os.fstat(f.fileno()).st_size
+            st = os.fstat(f.fileno())
+            size = st.st_size
             offset = 0 if cutoff is None else find_offset(f, size, cutoff, parser.parse_timestamp)
             line_no = _count_lines_before(f, offset)
-            raw.execute("DELETE FROM events")
-            raw.execute("DELETE FROM live_meta")
-            new_offset, new_line_no, added = _parse_into(raw, f, offset, size, line_no, parser, ident)
+            end = max(offset, _end_offset(f, size, until, parser))
+            new_offset, new_line_no, added = _parse_into(raw, f, offset, end, line_no, parser, ident)
         _set_meta(
             raw, path=path, window=window, cutoff=cutoff.isoformat() if cutoff else None,
-            file_id=_file_id(path), start_offset=offset, loaded_offset=new_offset, line_no=new_line_no,
+            until=until.isoformat() if until else None,
+            file_id=[st.st_dev, st.st_ino], start_offset=offset, loaded_offset=new_offset, line_no=new_line_no,
+            archives=archives,
             loaded_at=datetime.now().isoformat(timespec="seconds"), load_seconds=round(time.monotonic() - t0, 2),
             game_code=ident["game_code"], character_id=ident["character_id"],
             # Changes on every (re)load: event ids restart with each load, so
@@ -289,6 +314,14 @@ def _load(path: str, window: str, cutoff: datetime | None) -> dict:
         return _meta(raw)
     finally:
         raw.close()
+
+
+def _end_offset(f, size: int, until: datetime | None, parser) -> int:
+    """Byte offset just past the last line timestamped at or before `until`
+    (whole seconds -- log timestamps have no fraction), or `size`."""
+    if until is None:
+        return size
+    return find_offset(f, size, until.replace(microsecond=0) + timedelta(seconds=1), parser.parse_timestamp)
 
 
 def refresh() -> dict:
@@ -303,6 +336,8 @@ def refresh() -> dict:
             raw.close()
         if not meta.get("path"):
             return {}
+        if meta.get("until"):
+            return meta  # a stretch of the past: fixed, nothing to catch up on
         path = meta["path"]
         try:
             size = os.path.getsize(path)
@@ -321,7 +356,7 @@ def refresh() -> dict:
             nxt = rotation.next_file(path, meta["file_id"])
             if nxt is None:  # rotated copy vanished mid-way
                 return _load(path, meta["window"], cutoff)
-            meta = _continue_in(nxt)
+            meta = _continue_in(nxt, archives=(meta.get("archives") or []) + [Path(archive).name])
             same_file = nxt == path
         if meta["file_id"] != _file_id(path):  # replaced again while catching up
             return refresh()
@@ -352,11 +387,12 @@ def _catch_up(meta: dict, path: str) -> dict:
         raw.close()
 
 
-def _continue_in(path: str) -> dict:
-    """Points the window at the (new) file now at `path`, from its start."""
+def _continue_in(path: str, archives: list) -> dict:
+    """Points the window at the (new) file now at `path`, from its start;
+    `archives` is the rotated copies the window now holds lines from."""
     raw = _raw()
     try:
-        _set_meta(raw, file_id=_file_id(path), loaded_offset=0, line_no=0)
+        _set_meta(raw, file_id=_file_id(path), loaded_offset=0, line_no=0, archives=archives)
         raw.commit()
         return _meta(raw)
     finally:
@@ -404,17 +440,28 @@ def _record(path: str, game_code: str, character: str | None, server: str | None
         kb.close()
 
 
-def select(path: str, window: str, character: str | None = None, server: str | None = None) -> dict:
+def select(path: str, window: str, character: str | None = None, server: str | None = None,
+           start: datetime | None = None, end: datetime | None = None) -> dict:
     """The picker's action, and the only way a log becomes active: record
     `path` into the database (de-duplicated), load it into the Live window
-    over `window`, and make it the log being followed. Raises ValueError for
-    an unknown window or a file that can't be read or identified."""
+    over `window`, and make it the log being followed. Window "range" takes
+    `start` (required) and `end` (optional; none, or one that hasn't
+    happened yet, means from `start` on, followed like any other window).
+    Raises ValueError for an unknown window, a bad range, or a file that
+    can't be read or identified."""
     global _started
     from eq_log_suite import maintenance
     if maintenance.rebuilding():
         raise ValueError("The database is being rebuilt -- select the log once that's finished (Database page).")
     if window not in WINDOWS:
         raise ValueError(f"unknown window {window!r}")
+    if window == "range":
+        if start is None:
+            raise ValueError("From / To needs a From time.")
+        if end is not None and end <= start:
+            raise ValueError("To has to be after From.")
+        if end is not None and end >= datetime.now():
+            end = None  # hasn't happened yet: just follow from start
     path = str(Path(path).expanduser())
     if not os.path.isfile(path):
         raise ValueError(f"{path} isn't a file")
@@ -431,7 +478,10 @@ def select(path: str, window: str, character: str | None = None, server: str | N
     with _lock:
         _started = True  # an explicit pick is this process's starting point
         _record(path, _parser_for(path, None).game_code, character, server)
-        state = _load(path, window, cutoff_for(window))
+        if window == "range":
+            state = _load(path, window, start, end)
+        else:
+            state = _load(path, window, cutoff_for(window))
     db.set_setting("live.log_path", path)
     recent = [p for p in (db.get_setting("live.recent") or []) if p != path]
     db.set_setting("live.recent", [path] + recent[: RECENT_LIMIT - 1])
@@ -483,6 +533,16 @@ def connection():
     return conn
 
 
+def _window_label(meta: dict) -> str:
+    if meta["window"] != "range":
+        return WINDOWS.get(meta["window"], meta["window"])
+    fmt = "%a %b %d %H%M"  # military time
+    start = datetime.fromisoformat(meta["cutoff"]).strftime(fmt)
+    if meta.get("until"):
+        return f"{start} to {datetime.fromisoformat(meta['until']).strftime(fmt)}"
+    return f"from {start} on"
+
+
 def state() -> dict:
     """Current window for display: what's loaded, its bounds and size."""
     meta = ensure_started()
@@ -503,7 +563,8 @@ def state() -> dict:
     return {
         **meta,
         "file_name": Path(meta["path"]).name,
-        "window_label": WINDOWS.get(meta["window"], meta["window"]),
+        "window_label": _window_label(meta),
+        "until_dt": datetime.fromisoformat(meta["until"]) if meta.get("until") else None,
         "cutoff_dt": datetime.fromisoformat(meta["cutoff"]) if meta.get("cutoff") else None,
         "event_count": count,
         "first_ts": first,

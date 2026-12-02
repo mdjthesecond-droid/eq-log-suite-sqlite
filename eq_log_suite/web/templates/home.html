@@ -62,7 +62,7 @@ regardless of the mode selected below.</p>
   <input type="hidden" name="game_id" value="{{ g.id }}">
   <button type="submit">Rotate now</button>
 </form>
-{% if r.manual_trigger_at %}<p><small>Last manual trigger: {{ r.manual_trigger_at }} UTC</small></p>{% endif %}
+{% if r.manual_trigger_at %}<p><small>Last manual trigger: {{ r.manual_trigger_at|mt }} UTC</small></p>{% endif %}
 {% endfor %}
 <script>
 function updateRotationFields(select) {
